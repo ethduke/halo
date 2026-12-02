@@ -3,15 +3,15 @@ from gpt-oss on Halo's vLLM server image, one GPU each. Run from a machine with 
 
     modal run scripts/inference/lean_repair/modal_generate.py::smoke
     modal run scripts/inference/lean_repair/modal_generate.py::generate --requests r.jsonl --output g.jsonl \
-        --config scripts/inference/lean_repair/base_rate.yaml
+        --config scripts/inference/lean_repair/base_rate.yaml --model-key gpt-oss-20b
 """
 
-import asyncio
 import json
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import modal
@@ -19,6 +19,7 @@ import yaml
 
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
+VLLM_INKLING2_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.1.dev25249-1.3.0"
 CHAT_TEMPLATE = "/jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 # Modal imports this file inside the container as /root/modal_generate.py, where the checkout does not exist.
 REPO_ROOT = Path(__file__).resolve().parents[3] if modal.is_local() else Path("/")
@@ -30,19 +31,30 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 cache_env = {"HF_HOME": f"{VOLUME_ROOT}/hf", "TMPDIR": "/tmp"}
 
 halo_image = modal.Image.from_registry(HALO_IMAGE).entrypoint([]).env(cache_env)
-vllm_image = (
-    modal.Image.from_registry(
-        VLLM_IMAGE,
-        # The server image has python3 only, and Modal's runtime calls `python`.
-        setup_dockerfile_commands=["RUN command -v python || ln -s \"$(command -v python3)\" /usr/local/bin/python"],
-    )
-    .entrypoint([])
-    .env(cache_env)
-    .add_local_file(REPO_ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja", CHAT_TEMPLATE)
-)
 
-with vllm_image.imports():
-    import openai
+
+def _server_image(tag: str) -> modal.Image:
+    # The server images' interpreter lacks the packages Modal's runtime imports, so the function runs on a Python
+    # Modal adds beside it, with the client's packages installed there, and reaches vLLM through its CLI and HTTP API.
+    return (
+        modal.Image.from_registry(tag, add_python="3.12")
+        .entrypoint([])
+        .pip_install(f"modal=={modal.__version__}", "pyyaml")
+        .env(cache_env)
+        .add_local_file(REPO_ROOT / "jinja-templates/gpt-oss/gpt-oss-harmony.jinja", CHAT_TEMPLATE)
+    )
+
+
+vllm_image = _server_image(VLLM_IMAGE)
+vllm_inkling2_image = _server_image(VLLM_INKLING2_IMAGE)
+
+
+with halo_image.imports():
+    import torch
+    import transformers
+    from halo.model_loading.checkpoint_coverage import from_pretrained_verified
+    from halo.model_loading.finalization import finalize_loaded_model
+    from halo.model_loading.model_preparation import apply_family_patches
 
 
 def _shell(command: str) -> str:
@@ -77,42 +89,47 @@ def _wait_for_server(server: subprocess.Popen, timeout: float) -> None:
     raise RuntimeError(f"vllm serve was not healthy within {timeout:g} s")
 
 
-async def _complete_all(requests: list[dict], config: dict) -> list[dict]:
-    client = openai.AsyncOpenAI(base_url=f"http://localhost:{PORT}/v1", api_key="none", timeout=3600)
-    gate = asyncio.Semaphore(config["concurrency"])
+def _complete(index: int, request: dict, config: dict) -> dict:
+    body = {
+        "model": config["model"],
+        "messages": request["messages"],
+        "max_tokens": config["max_tokens"],
+        "temperature": config["temperature"],
+        "top_p": config["top_p"],
+        "seed": config["seed"] + index,
+        **config["request"],
+    }
+    call = urllib.request.Request(
+        f"http://localhost:{PORT}/v1/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        reply = json.loads(urllib.request.urlopen(call, timeout=3600).read())
+    except urllib.error.HTTPError as exc:
+        return {"id": request["id"], "error": f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:2000]}"}
+    except (urllib.error.URLError, OSError) as exc:
+        return {"id": request["id"], "error": f"{type(exc).__name__}: {exc}"}
+    choice = reply["choices"][0]
+    message = choice["message"]
+    return {
+        "id": request["id"],
+        "content": message.get("content"),
+        "reasoning": message.get("reasoning") or message.get("reasoning_content"),
+        "finish_reason": choice["finish_reason"],
+        "prompt_tokens": reply["usage"]["prompt_tokens"],
+        "completion_tokens": reply["usage"]["completion_tokens"],
+        "seed": body["seed"],
+    }
 
-    async def complete(index: int, request: dict) -> dict:
-        async with gate:
-            try:
-                reply = await client.chat.completions.create(
-                    model=config["model"],
-                    messages=request["messages"],
-                    max_tokens=config["max_tokens"],
-                    temperature=config["temperature"],
-                    top_p=config["top_p"],
-                    seed=config["seed"] + index,
-                    extra_body={"reasoning_effort": config["reasoning_effort"]},
-                )
-            except openai.APIError as exc:
-                return {"id": request["id"], "error": f"{type(exc).__name__}: {exc}"}
-        choice = reply.choices[0]
-        message = choice.message.model_dump()
-        return {
-            "id": request["id"],
-            "content": message.get("content"),
-            "reasoning": message.get("reasoning") or message.get("reasoning_content"),
-            "finish_reason": choice.finish_reason,
-            "prompt_tokens": reply.usage.prompt_tokens,
-            "completion_tokens": reply.usage.completion_tokens,
-            "seed": config["seed"] + index,
-        }
 
-    return await asyncio.gather(*(complete(i, r) for i, r in enumerate(requests)))
+def _complete_all(requests: list[dict], config: dict) -> list[dict]:
+    with ThreadPoolExecutor(max_workers=config["concurrency"]) as pool:
+        return list(pool.map(lambda pair: _complete(*pair, config), enumerate(requests)))
 
 
-@app.function(image=vllm_image, gpu="H100", volumes={VOLUME_ROOT: volume}, timeout=3 * 3600)
-def generate_remote(requests: list[dict], config: dict) -> dict:
-    """Serve `config["model"]` with Halo's gpt-oss vLLM flags and answer every request once."""
+def _serve_and_complete(requests: list[dict], config: dict) -> dict:
+    """Serve `config["model"]` with vLLM and answer every request once."""
     started = time.monotonic()
     log = open("/tmp/vllm.log", "w")
     server = subprocess.Popen(
@@ -120,13 +137,10 @@ def generate_remote(requests: list[dict], config: dict) -> dict:
             "vllm", "serve", config["model"],
             "--port", str(PORT),
             "--dtype", "auto",
-            "--moe-backend", "triton",
             "--enable-prefix-caching",
-            "--chat-template", CHAT_TEMPLATE,
-            "--reasoning-parser-plugin", "/opt/gpt_oss_reasoning_parser.py",
-            "--reasoning-parser", "openai_gptoss",
             "--max-model-len", str(config["max_model_len"]),
             "--seed", str(config["seed"]),
+            *config["serve_args"],
         ],
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -134,11 +148,11 @@ def generate_remote(requests: list[dict], config: dict) -> dict:
     try:
         _wait_for_server(server, timeout=1800)
         ready = time.monotonic()
-        rows = asyncio.run(_complete_all(requests, config))
+        rows = _complete_all(requests, config)
         info = urllib.request.urlopen(f"http://localhost:{PORT}/server_info", timeout=30).read().decode()
     except Exception:
         log.flush()
-        print(Path("/tmp/vllm.log").read_text()[-8000:])
+        print(Path("/tmp/vllm.log").read_text()[-12000:])
         raise
     finally:
         server.terminate()
@@ -150,6 +164,76 @@ def generate_remote(requests: list[dict], config: dict) -> dict:
         "gpu": _shell("nvidia-smi --query-gpu=name,memory.total --format=csv,noheader"),
         "server_info": info[:4000],
     }
+
+
+# No retries: a server that cannot start must fail once, not hold a GPU in a loop.
+@app.function(image=vllm_image, gpu="H100", volumes={VOLUME_ROOT: volume}, timeout=2 * 3600, retries=0)
+def generate_vllm(requests: list[dict], config: dict) -> dict:
+    return _serve_and_complete(requests, config)
+
+
+@app.function(image=vllm_inkling2_image, gpu="B200", volumes={VOLUME_ROOT: volume}, timeout=2 * 3600, retries=0)
+def generate_vllm_inkling2(requests: list[dict], config: dict) -> dict:
+    return _serve_and_complete(requests, config)
+
+
+@app.function(image=halo_image, gpu="B200", volumes={VOLUME_ROOT: volume}, timeout=3 * 3600, retries=0)
+def generate_transformers(requests: list[dict], config: dict) -> dict:
+    """Answer every request with `model.generate` in the Halo image, one row at a time, for a model no engine
+    serves. The reply is the raw decoded text, special tokens kept."""
+    started = time.monotonic()
+    model_config = transformers.AutoConfig.from_pretrained(config["model"])
+    attn_implementation = apply_family_patches(model_config, None)
+    tokenizer = transformers.AutoTokenizer.from_pretrained(config["model"])
+    model = from_pretrained_verified(
+        getattr(transformers, config["model_class"]),
+        config["model"],
+        config=model_config,
+        attn_implementation=attn_implementation,
+        dtype=torch.bfloat16,
+    )
+    model.to("cuda").eval()
+    finalize_loaded_model(model)
+    ready = time.monotonic()
+    rows = []
+    for index, request in enumerate(requests):
+        inputs = tokenizer.apply_chat_template(
+            request["messages"], add_generation_prompt=True, return_dict=True, return_tensors="pt"
+        ).to("cuda")
+        prompt_tokens = inputs["input_ids"].shape[-1]
+        torch.manual_seed(config["seed"] + index)
+        with torch.no_grad():
+            output = model.generate(
+                **inputs,
+                max_new_tokens=config["max_tokens"],
+                do_sample=True,
+                temperature=config["temperature"],
+                top_p=config["top_p"],
+            )
+        new_tokens = output[0][prompt_tokens:]
+        stopped = new_tokens.numel() < config["max_tokens"]
+        rows.append(
+            {
+                "id": request["id"],
+                "content": tokenizer.decode(new_tokens, skip_special_tokens=False),
+                "reasoning": None,
+                "finish_reason": "stop" if stopped else "length",
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": new_tokens.numel(),
+                "seed": config["seed"] + index,
+            }
+        )
+        print(f"{index + 1}/{len(requests)} {new_tokens.numel()} tokens, {time.monotonic() - ready:.0f} s", flush=True)
+    return {
+        "rows": rows,
+        "load_seconds": round(ready - started, 1),
+        "generate_seconds": round(time.monotonic() - ready, 1),
+        "gpu": _shell("nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader"),
+        "server_info": f"transformers {transformers.__version__}, model.generate, batch size 1",
+    }
+
+
+SERVERS = {"vllm": generate_vllm, "vllm_inkling2": generate_vllm_inkling2, "transformers": generate_transformers}
 
 
 def _record_gpu_seconds(ledger: Path, job: str, seconds: float) -> None:
@@ -167,14 +251,15 @@ def smoke(ledger: str = "") -> None:
 
 
 @app.local_entrypoint()
-def generate(requests: str, output: str, config: str, ledger: str = "") -> None:
+def generate(requests: str, output: str, config: str, model_key: str, ledger: str = "", limit: int = 0) -> None:
     settings = yaml.safe_load(Path(config).read_text())
+    settings.update(settings.pop("models")[model_key])
     rows = [json.loads(line) for line in Path(requests).read_text().splitlines() if line.strip()]
     start = time.monotonic()
-    result = generate_remote.remote(rows, settings)
+    result = SERVERS[settings["server"]].remote(rows[:limit] if limit else rows, settings)
     wall = time.monotonic() - start
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     Path(output).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in result.pop("rows")))
     print(json.dumps({**result, "wall_seconds": round(wall, 1)}, indent=1))
     if ledger:
-        _record_gpu_seconds(Path(ledger), f"generate:{Path(output).name}", wall)
+        _record_gpu_seconds(Path(ledger), f"generate:{model_key}:{Path(output).name}", wall)

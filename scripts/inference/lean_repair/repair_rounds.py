@@ -223,7 +223,7 @@ def score(args: argparse.Namespace) -> None:
     report = {
         "items": n,
         "rounds_scored": rounds,
-        "sampling": {k: config[k] for k in ("model", "seed", "temperature", "top_p", "max_tokens", "reasoning_effort")},
+        "sampling": {k: config[k] for k in ("seed", "temperature", "top_p", "max_tokens")},
         "strict": {f"within_{r}": rate("strict_pass", r) for r in range(1, rounds + 1)},
         "paper_rule": {f"within_{r}": rate("paper_pass", r) for r in range(1, rounds + 1)},
         "final_failure_types": collections.Counter(failure_type(g, v) for g, v in failed.values()),
