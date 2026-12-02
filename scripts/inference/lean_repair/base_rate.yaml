@@ -1,0 +1,11 @@
+# Fixed generation settings of the Lean proof-repair base-rate measurement (modal_generate.py, repair_rounds.py).
+model: openai/gpt-oss-20b
+seed: 20261202            # request i of a round samples with seed + i
+temperature: 0.6
+top_p: 0.95
+max_tokens: 16384         # reasoning and answer together
+max_model_len: 65536
+reasoning_effort: medium
+concurrency: 64
+rounds: 3
+sample_size: 200          # one row per source theorem
