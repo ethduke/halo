@@ -94,10 +94,16 @@ def pr_metadata(numbers: list[int]) -> dict[int, tuple[str, str]]:
     for i in range(0, len(numbers), AUTHOR_BATCH):
         chunk = numbers[i : i + AUTHOR_BATCH]
         fields = " ".join(f"p{n}: pullRequest(number: {n}) {{ author {{ login }} createdAt }}" for n in chunk)
-        data = gh("graphql", "-f", f'query={{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+        query = f'query={{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}'
+        # A number GitHub cannot resolve fails the call but leaves the others' nodes in its partial data.
+        run = subprocess.run(["gh", "api", "graphql", "-f", query], capture_output=True, text=True)
+        try:
+            nodes = json.loads(run.stdout)["data"]["repository"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            nodes = gh("graphql", "-f", query)["data"]["repository"]
         for n in chunk:
-            node = data["data"]["repository"][f"p{n}"]
-            out[n] = ((node["author"] or {}).get("login", "ghost"), node["createdAt"])
+            node = nodes.get(f"p{n}")
+            out[n] = ((node["author"] or {}).get("login", "ghost"), node["createdAt"]) if node else ("unknown", "")
     return out
 
 
