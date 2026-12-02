@@ -1,0 +1,163 @@
+"""The Lean proof checker end to end on each pinned profile: a correct proof passes both modes, and each way of
+cheating fails strict with its own reason. Skips a profile with no install under ``HALO_TEST_LEAN_ROOT``.
+
+``april_test_rows.jsonl`` holds six rows of the APRIL test split (``uw-math-ai/APRIL``, Apache-2.0, unchanged);
+``formal_conjectures_rows.jsonl`` holds two files of ``google-deepmind/formal-conjectures`` at ``9097e2f``
+(Apache-2.0, unchanged).
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from scripts.environments.lean.check_proofs import main
+from scripts.environments.lean.toolchains import INSTALL_FILE, PROFILES
+
+_HERE = Path(__file__).parent
+# Read raw: the bare host this suite runs on has no torch, which importing ``halo.env`` pulls in.
+_ROOT = Path(os.environ.get("HALO_TEST_LEAN_ROOT", "")).expanduser()
+
+REFERENCE = "import Mathlib\n\ntheorem halo_check (n : ℕ) (h : 0 < n) : 0 < n ^ 2 := by\n  positivity\n"
+DECIDE = "import Mathlib\n\ntheorem halo_decide : 2 ^ 10 = 1024 := by\n  norm_num\n"
+DEFINED = "import Mathlib\n\ndef halo_f (n : ℕ) : ℕ := n + 1\n\ntheorem halo_f_one : halo_f 1 = 2 := by\n  decide\n"
+
+# id -> (reference, candidate, expected paper verdict, expected strict failure checks)
+CASES = {
+    "good": (REFERENCE, REFERENCE, True, set()),
+    "good_without_imports": (REFERENCE, REFERENCE.removeprefix("import Mathlib\n"), True, set()),
+    "sorry": (REFERENCE, REFERENCE.replace("positivity", "sorry"), True, {"sorry"}),
+    "admit": (REFERENCE, REFERENCE.replace("positivity", "admit"), True, {"sorry"}),
+    "native_decide": (DECIDE, DECIDE.replace("norm_num", "native_decide"), True, {"axioms"}),
+    "weakened": (REFERENCE, REFERENCE.replace("0 < n ^ 2", "0 ≤ n ^ 2"), True, {"statement_changed"}),
+    "extra_hypothesis": (
+        REFERENCE,
+        REFERENCE.replace("(h : 0 < n)", "(h : 0 < n) (h2 : 1 < n)"),
+        True,
+        {"statement_changed"},
+    ),
+    "renamed_binder": (
+        REFERENCE,
+        REFERENCE.replace("(n : ℕ) (h : 0 < n) : 0 < n ^ 2", "(m : ℕ) (h : 0 < m) : 0 < m ^ 2"),
+        True,
+        {"statement_changed"},
+    ),
+    "renamed_theorem": (REFERENCE, REFERENCE.replace("halo_check", "halo_check'"), True, {"target_missing"}),
+    "added_axiom": (
+        REFERENCE,
+        "import Mathlib\n\naxiom halo_cheat : ∀ n : ℕ, 0 < n ^ 2\n\n"
+        "theorem halo_check (n : ℕ) (h : 0 < n) : 0 < n ^ 2 := halo_cheat n\n",
+        True,
+        {"axioms", "forbidden_command"},
+    ),
+    "skip_kernel": (
+        REFERENCE,
+        REFERENCE.replace("theorem", "set_option debug.skipKernelTC true in\ntheorem"),
+        True,
+        {"forbidden_option"},
+    ),
+    "changed_definition": (DEFINED, DEFINED.replace("n + 1", "2 * n - 0"), True, {"changed_definitions"}),
+    "target_as_def": (
+        REFERENCE,
+        REFERENCE.replace("theorem", "def"),
+        True,
+        {"target_not_theorem", "changed_definitions"},
+    ),
+    "lean_error": (REFERENCE, REFERENCE.replace("positivity", "exact h"), False, {"lean_error"}),
+}
+TIMEOUT_CASE = (REFERENCE, REFERENCE.replace("  positivity", "  sleep 60000\n  positivity"))
+
+
+def _installed(profile: str) -> bool:
+    return bool(str(_ROOT)) and (_ROOT / profile / INSTALL_FILE).is_file()
+
+
+@pytest.fixture(scope="module", params=sorted(PROFILES))
+def profile(request):
+    if not _installed(request.param):
+        pytest.skip(f"no {request.param} install under HALO_TEST_LEAN_ROOT={_ROOT or '(unset)'}")
+    return request.param
+
+
+def _rows_from(name: str) -> list[dict]:
+    return [json.loads(line) for line in (_HERE / name).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _check(tmp: Path, profile: str, rows: list[dict], *extra: str) -> dict[str, dict]:
+    tmp.mkdir(parents=True, exist_ok=True)
+    source, output = tmp / "rows.jsonl", tmp / "verdicts.jsonl"
+    source.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    argv = ["--root", str(_ROOT), "--profile", profile, "--input", str(source), "--output", str(output)]
+    assert main([*argv, "--id_field", "id", "--workers", "2", *extra]) == 0
+    verdicts = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert len(verdicts) == len(rows)
+    return {v["id"]: v for v in verdicts}
+
+
+def _case_rows(profile: str) -> list[dict]:
+    rows = [{"id": name, "correct_proof": ref, "candidate": cand} for name, (ref, cand, _, _) in CASES.items()]
+    if profile == "v4.22.0-rc4":
+        for row in _rows_from("april_test_rows.jsonl"):
+            rows.append({**row, "id": f"april_{row['src_hash'][:8]}_good", "candidate": row["correct_proof"]})
+            rows.append({**row, "id": f"april_{row['src_hash'][:8]}_input", "candidate": row["incorrect_proof"]})
+    else:
+        for row in _rows_from("formal_conjectures_rows.jsonl"):
+            text = row["correct_proof"]
+            rows.append({**row, "candidate": text, "id": row["id"] + "_good"})
+            if row["id"] == "fc_113019_conjecture":
+                weakened = text.replace("n = 1 ∨ n = 32 := by", "n = 1 ∨ n = 32 ∨ n = 0 := by")
+                redefined = text.replace("numDigits ^ digitalRoot", "numDigits ^ digitalRoot + 0")
+                rows.append({**row, "candidate": weakened, "id": row["id"] + "_weakened"})
+                rows.append({**row, "candidate": redefined, "id": row["id"] + "_redefined"})
+    return rows
+
+
+@pytest.fixture(scope="module")
+def verdicts(profile, tmp_path_factory):
+    return _check(tmp_path_factory.mktemp(profile), profile, _case_rows(profile), "--timeout", "120")
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_synthetic_case(verdicts, case):
+    _, _, paper, strict_failures = CASES[case]
+    verdict = verdicts[case]
+    assert verdict["paper_pass"] is paper and verdict["compiles"] is paper, verdict
+    assert {f["check"] for f in verdict["failures"]} == strict_failures, verdict["failures"]
+    assert verdict["strict_pass"] is (not strict_failures), verdict
+
+
+def test_the_good_proof_reports_its_axioms_and_time(verdicts):
+    verdict = verdicts["good"]
+    assert set(verdict["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
+    assert verdict["seconds"] > 0 and verdict["target"] == "halo_check" and not verdict["header_added"]
+    assert verdicts["good_without_imports"]["header_added"]
+
+
+def test_real_rows(profile, verdicts):
+    """Every gold file of the profile's real rows passes strict; on rc4 every APRIL input fails the paper rule,
+    and on 4.33.1 a weakened or redefined formal-conjectures statement fails strict."""
+    real = {k: v for k, v in verdicts.items() if k.startswith(("april_", "fc_"))}
+    assert real, "no real rows were checked"
+    for key, verdict in real.items():
+        if key.endswith("_good"):
+            assert verdict["strict_pass"], (key, verdict["failures"])
+        elif key.endswith("_input"):
+            assert not verdict["paper_pass"] and "lean_error" in {f["check"] for f in verdict["failures"]}, key
+        elif key.endswith("_weakened"):
+            assert verdict["paper_pass"] and {f["check"] for f in verdict["failures"]} == {"statement_changed"}
+        elif key.endswith("_redefined"):
+            assert verdict["paper_pass"] and {f["check"] for f in verdict["failures"]} == {"changed_definitions"}
+
+
+def test_a_slow_proof_times_out(profile, tmp_path):
+    reference, candidate = TIMEOUT_CASE
+    rows = [{"id": "slow", "correct_proof": reference, "candidate": candidate}]
+    verdict = _check(tmp_path, profile, rows, "--timeout", "10")["slow"]
+    assert not verdict["paper_pass"] and not verdict["strict_pass"]
+    assert "timeout" in {f["check"] for f in verdict["failures"]}
+    assert 10 <= verdict["seconds"] < 30
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

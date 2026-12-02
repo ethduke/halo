@@ -1,0 +1,184 @@
+#!/usr/bin/env python
+"""Check repaired Lean 4 proofs from a JSONL file and write one verdict per row, under both the paper rule and the
+strict rule (``verdicts.py``). Runs on a CPU host with a profile ``setup_toolchain.py`` installed; imports no
+``halo`` module.
+
+    PYTHONPATH=. python scripts/environments/lean/check_proofs.py --root ~/halo-lean --profile v4.22.0-rc4 \\
+        --input generations.jsonl --output verdicts.jsonl --candidate_field response --workers 8
+"""
+
+import argparse
+import json
+import statistics
+import sys
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from queue import Empty, Queue
+
+from scripts.environments.lean.proof_text import DEFAULT_HEADER, extract_lean_block, parse_source
+from scripts.environments.lean.repl_session import ReplSession, lean_environment
+from scripts.environments.lean.toolchains import PROFILES, load_install
+from scripts.environments.lean.verdicts import CheckLimits, ReferenceTypes, check_candidate
+
+# The statement a repair must keep: the gold file first, since a mutation can land in the input's statement.
+REFERENCE_FIELDS = ("correct_proof", "incorrect_proof")
+
+
+def _reference_text(row: dict, field: str | None) -> str:
+    fields = (field,) if field else REFERENCE_FIELDS
+    for name in fields:
+        if isinstance(row.get(name), str) and row[name].strip():
+            return row[name]
+    raise ValueError(f"row has none of the reference fields {', '.join(fields)}")
+
+
+def check_row(row: dict, session: ReplSession, args: argparse.Namespace, cache: ReferenceTypes) -> dict:
+    """The verdict on one input row; a row the checker cannot read fails both modes with the reason."""
+    raw = row.get(args.candidate_field)
+    if not isinstance(raw, str):
+        return _unchecked(f"no string field {args.candidate_field!r}")
+    candidate_text = extract_lean_block(raw)
+    if candidate_text is None:
+        return _unchecked("the response has code fences but no Lean block", check="no_lean_block")
+    reference = parse_source(_reference_text(row, args.reference_field), args.default_header)
+    candidate = parse_source(candidate_text, args.default_header)
+    target = row.get(args.target_field) if args.target_field else None
+    if not target:
+        names = reference.theorem_names()
+        if not names:
+            return _unchecked("the reference declares no theorem or lemma", check="reference_failed")
+        target = names[-1]  # the paper's files end with the theorem; earlier ones are its helper lemmas
+    limits = CheckLimits(timeout=args.timeout, probe_timeout=args.probe_timeout)
+    verdict = check_candidate(session, candidate, reference, target, limits, cache)
+    return {"target": target, **verdict}
+
+
+def _unchecked(detail: str, check: str = "bad_row") -> dict:
+    return {
+        "target": None,
+        "compiles": False,
+        "paper_pass": False,
+        "strict_pass": False,
+        "failures": [{"check": check, "detail": detail}],
+        "messages": [],
+        "axioms": None,
+        "seconds": 0.0,
+        "reference_seconds": 0.0,
+        "header_added": False,
+    }
+
+
+def _worker(
+    worker_id: int,
+    rows: "Queue[tuple[int, dict]]",
+    write,
+    args: argparse.Namespace,
+    install,
+    env: dict[str, str],
+    cache: ReferenceTypes,
+    stats: dict,
+) -> None:
+    session = ReplSession(install, env, memory_limit_mb=args.memory_limit_mb, header_timeout=args.header_timeout)
+    try:
+        while True:
+            try:
+                index, row = rows.get_nowait()
+            except Empty:
+                break
+            if session.commands_run >= args.max_commands_per_repl:
+                session.close()
+            try:
+                verdict = check_row(row, session, args, cache)
+            except ValueError as exc:
+                verdict = _unchecked(str(exc))
+            out = {"index": index, "profile": args.profile, **verdict}
+            if args.id_field:
+                out = {"id": row.get(args.id_field), **out}
+            write(out)
+    finally:
+        stats[worker_id] = {"peak_rss_mb": round(session.peak_rss_mb, 1), "repl_starts": session.restarts + 1}
+        session.close()
+
+
+def _summary(verdicts: list[dict], stats: dict, wall: float) -> dict:
+    seconds = [v["seconds"] for v in verdicts if v["seconds"]]
+    reasons = Counter(f["check"] for v in verdicts for f in v["failures"])
+    return {
+        "rows": len(verdicts),
+        "paper_pass": sum(v["paper_pass"] for v in verdicts),
+        "strict_pass": sum(v["strict_pass"] for v in verdicts),
+        "failure_checks": dict(reasons.most_common()),
+        "seconds_per_check_median": round(statistics.median(seconds), 2) if seconds else None,
+        "seconds_per_check_mean": round(statistics.fmean(seconds), 2) if seconds else None,
+        "seconds_per_check_max": round(max(seconds), 2) if seconds else None,
+        "wall_seconds": round(wall, 1),
+        "workers": stats,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--root", type=Path, required=True, help="the --root setup_toolchain.py installed into")
+    parser.add_argument("--profile", required=True, choices=sorted(PROFILES))
+    parser.add_argument("--input", type=Path, required=True, help="JSONL rows to check")
+    parser.add_argument("--output", type=Path, required=True, help="JSONL verdicts, one per row, in completion order")
+    parser.add_argument("--candidate_field", default="candidate", help="field holding the repaired proof or the "
+                        "model's response (its last fenced Lean block is checked)")  # fmt: skip
+    parser.add_argument("--reference_field", help="field whose theorem statement is the reference "
+                        f"(default: the first present of {', '.join(REFERENCE_FIELDS)})")  # fmt: skip
+    parser.add_argument("--target_field", default="target", help="field naming the target declaration in full; "
+                        "absent or empty, the reference's last theorem or lemma is the target")  # fmt: skip
+    parser.add_argument("--id_field", help="field copied into each verdict as `id`")
+    parser.add_argument("--default_header", default=DEFAULT_HEADER, help="imports for a file that has none")
+    parser.add_argument("--workers", type=int, default=4, help="parallel REPL processes")
+    parser.add_argument("--timeout", type=float, default=120.0, help="seconds per candidate (and per reference)")
+    parser.add_argument("--probe_timeout", type=float, default=30.0, help="seconds for the type and axiom probe")
+    parser.add_argument("--header_timeout", type=float, default=600.0, help="seconds to import a header")
+    parser.add_argument("--memory_limit_mb", type=float, default=12288.0, help="RSS cap per REPL process")
+    parser.add_argument("--max_commands_per_repl", type=int, default=200, help="restart a REPL after this many "
+                        "commands, since it keeps every environment it made")  # fmt: skip
+    parser.add_argument("--limit", type=int, help="check only the first N rows")
+    args = parser.parse_args(argv)
+
+    install = load_install(args.root.expanduser().resolve(), args.profile)
+    env = lean_environment(install)
+    rows: Queue[tuple[int, dict]] = Queue()
+    with args.input.open(encoding="utf-8") as f:
+        for index, line in enumerate(f):
+            if args.limit is not None and index >= args.limit:
+                break
+            if line.strip():
+                rows.put((index, json.loads(line)))
+
+    verdicts: list[dict] = []
+    lock = threading.Lock()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    out = args.output.open("w", encoding="utf-8")
+
+    def write(verdict: dict) -> None:
+        with lock:
+            verdicts.append(verdict)
+            out.write(json.dumps(verdict, ensure_ascii=False) + "\n")
+            out.flush()
+
+    cache = ReferenceTypes()
+    stats: dict = {}
+    start = time.monotonic()
+    threads = [
+        threading.Thread(target=_worker, args=(i, rows, write, args, install, env, cache, stats))
+        for i in range(max(1, args.workers))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    out.close()
+    summary = _summary(verdicts, stats, time.monotonic() - start)
+    print(json.dumps(summary, indent=2), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

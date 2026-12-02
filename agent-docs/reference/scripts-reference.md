@@ -12,7 +12,7 @@ Both training images set `PYTHONPATH=/workspace` and the Makefile passes it into
 
 A tool script parses its flags and calls its driver in `halo/`, which holds the logic; the tests exercise the driver and reach a script only through its parser or `main()`. The checkpoint tools' drivers are in `halo/checkpoint/tools/` (`fp8_dequant.py` serves both the GLM-5 and the Mistral 3/4 converters), the dataset tools' in `halo/data/`, the generation, scoring and environment tools' in `halo/entrypoints/`, and the code-contests test compaction is `halo/environments/tasks/coding/suite_compaction.py`.
 
-Six kinds of script keep their logic. A training script assembles its run around the trainer, its driver. The two Gradio playgrounds are the app. `nvlink_health.py` and the `scripts/docs/` checks import no `halo` module, so they run on the bare host. `trace_report.py` hands its traces to TraceLens's report generators. `benchmark_dsa_attention.py` holds its own timing harness around the kernel it measures (`halo/models/attention/masked_matmul.py`). `create_whitecircle_policies.py` and `prepare_baxbench_prompts.py` define their logic in the script.
+Six kinds of script keep their logic. A training script assembles its run around the trainer, its driver. The two Gradio playgrounds are the app. `nvlink_health.py`, the `scripts/docs/` checks and the [Lean proof checker](#lean-proof-checks) import no `halo` module, so they run on the bare host. `trace_report.py` hands its traces to TraceLens's report generators. `benchmark_dsa_attention.py` holds its own timing harness around the kernel it measures (`halo/models/attention/masked_matmul.py`). `create_whitecircle_policies.py` and `prepare_baxbench_prompts.py` define their logic in the script.
 
 Importing `halo` sets the root logger to WARNING and adds a stdout handler when the root has none (`halo/log.py`). A script's own logging setup runs when the script runs, not at import: a tool's `main()` calls `configure_cli_logging`, the three async CLIs through `run_async_cli`, and a training script calls `configure_training_logging` as it parses its arguments; `regrade_trajectories.py` and the two Gradio apps leave the WARNING root.
 
@@ -305,6 +305,36 @@ Throughput benchmarks live under `tests/gpu/profiling/`, grouped by what they me
 ```bash
 make bench BAND=1
 torchrun --nproc_per_node=8 tests/gpu/profiling/benchmark_smpo_ep.py --ep 8 --cp 2
+```
+
+## Lean proof checks
+
+`scripts/environments/lean/` checks repaired Lean 4 proofs on a CPU host: the images ship no Lean, and importing `halo` would need torch. It runs with the host's Python and `PYTHONPATH=.` from the repo root, and needs `elan` and `git`.
+
+| Script | Description |
+|--------|-------------|
+| `scripts/environments/lean/setup_toolchain.py` | Install one pinned profile under `--root`: the toolchain into `--elan_home` (default `<root>/elan`, so `~/.elan`'s default stays), the project at its pin with Mathlib's prebuilt cache (`lake exe cache get`), and the Lean REPL built for that toolchain; writes `<root>/<profile>/install.json`. It never builds Mathlib: it stops unless `lake build --no-build Mathlib` holds after the download. `--project` adopts a checkout already at the pin instead of fetching one |
+| `scripts/environments/lean/check_proofs.py` | Check the JSONL rows of `--input` and write one verdict per row to `--output`, in completion order with the input `index`, plus a summary on stderr. `--candidate_field` (default `candidate`) holds the proof or a model response, whose last fenced Lean block is checked. The statement to keep comes from `--reference_field`, by default `correct_proof` and else `incorrect_proof`, and the target is `--target_field` (default `target`) or the reference's last theorem or lemma. `--workers` REPL processes (4), `--timeout` per candidate (120 s), `--memory_limit_mb` RSS cap per REPL (12288), `--max_commands_per_repl` before a restart (200) |
+
+The profiles (`toolchains.py`):
+
+| Profile | Lean | Project | Mathlib | REPL tag |
+|---|---|---|---|---|
+| `v4.33.1` | `v4.33.1` | `google-deepmind/formal-conjectures` @ `9097e2f` | `0df444a` | `v4.33.0` |
+| `v4.22.0-rc4` | `v4.22.0-rc4` | `leanprover-community/mathlib4` @ `928758ac` (tag `v4.22.0-rc4`), APRIL's toolchain | `928758ac` | `v4.22.0-rc4` |
+
+Each REPL imports a file's header once and reuses the environment; a file with no import line gets `import Mathlib`, as APRIL's checker does. Every row gets both verdicts:
+
+- `paper_pass`, also `compiles`: no error-severity message, within the timeout and the memory cap. This is APRIL's rule, under which `sorry`, `native_decide` and a changed statement all pass.
+- `strict_pass`: the paper rule, and also no `sorry` or `admit`; `#print axioms` on the target names only `propext`, `Classical.choice` and `Quot.sound`; the target is still a `theorem` or `lemma` whose elaborated type (`#check` under `pp.all`, binder names and kinds included) equals the reference's; and the candidate adds no `axiom`, `opaque`, meta command (`#eval`, `run_cmd`, `elab`, …), `debug.*` or `trust` option, or definition-like command (`def`, `instance`, `notation`, …) that is missing from the reference or differs from it in its text.
+
+A verdict also holds `failures` (`check` and `detail` per failure, the paper ones included), `messages` (line numbers in the candidate's own text), `axioms`, `seconds` for the candidate and its probe, `reference_seconds` and `header_added`. The reference is elaborated only up to the target's statement, with its proof replaced by `sorry`. REPL commands run with Lean's default options, not a lakefile's `leanOptions`.
+
+```bash
+PYTHONPATH=. python3.12 scripts/environments/lean/setup_toolchain.py --root ~/halo-lean --profile v4.22.0-rc4
+PYTHONPATH=. python3.12 scripts/environments/lean/check_proofs.py --root ~/halo-lean --profile v4.22.0-rc4 \
+    --input generations.jsonl --output verdicts.jsonl --candidate_field response --workers 4
+HALO_TEST_LEAN_ROOT=~/halo-lean python3.12 -m pytest tests/cpu/lean
 ```
 
 ## Docs scripts
