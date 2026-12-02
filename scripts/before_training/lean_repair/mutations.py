@@ -14,10 +14,28 @@ IDENT = re.compile(r"(?<![\w.'])[A-Za-z_][\w'.!?]*")
 CLOSE_TOKENS = {
     frozenset(pair)
     for pair in (
-        ("lt", "le"), ("left", "right"), ("pos", "nonneg"), ("neg", "nonpos"), ("mul", "add"), ("add", "sub"),
-        ("zero", "one"), ("succ", "pred"), ("min", "max"), ("sup", "inf"), ("mono", "anti"), ("inj", "surj"),
-        ("injective", "surjective"), ("union", "inter"), ("top", "bot"), ("ge", "gt"), ("iff", "imp"),
-        ("div", "mul"), ("mem", "subset"), ("card", "ncard"), ("sum", "prod"), ("head", "tail"),
+        ("lt", "le"),
+        ("left", "right"),
+        ("pos", "nonneg"),
+        ("neg", "nonpos"),
+        ("mul", "add"),
+        ("add", "sub"),
+        ("zero", "one"),
+        ("succ", "pred"),
+        ("min", "max"),
+        ("sup", "inf"),
+        ("mono", "anti"),
+        ("inj", "surj"),
+        ("injective", "surjective"),
+        ("union", "inter"),
+        ("top", "bot"),
+        ("ge", "gt"),
+        ("iff", "imp"),
+        ("div", "mul"),
+        ("mem", "subset"),
+        ("card", "ncard"),
+        ("sum", "prod"),
+        ("head", "tail"),
     )
 }
 # Each class holds tactics that do similar work; a swap stays inside one class.
@@ -89,7 +107,9 @@ def _span_text(source: str, tactic: dict) -> tuple[int, int]:
     return start, end
 
 
-def theorem_substitutions(source: str, tactics: list[dict], index: NameIndex, rng: random.Random, limit: int) -> list[dict]:
+def theorem_substitutions(
+    source: str, tactics: list[dict], index: NameIndex, rng: random.Random, limit: int
+) -> list[dict]:
     """Up to `limit` mutants, each replacing one lemma occurrence inside one tactic with a close Mathlib name."""
     sites = []
     seen = set()

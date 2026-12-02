@@ -1,10 +1,12 @@
-"""Synthetic repair rows from held-out proofs: APRIL-style mutants that fail to compile, with error and goal state.
+"""Synthetic repair rows: APRIL-style mutants of held-out or training proofs that fail to compile, with goal state.
 
 Each source proof is compiled first and must pass (no error, standard axioms only, inside the time limit); its
 tactic list then seeds theorem- and tactic-substitution mutants (`mutations.py`), and a mutant is kept when it
-fails with an error-severity message. A mutant that times out or still compiles is dropped.
+fails with an error-severity message. A mutant that times out or still compiles is dropped. `--split heldout` reads
+the proofs `--heldout` lists; `--split train` reads every proof whose source-problem group is not held out.
 
-    python scripts/before_training/lean_repair/build_synthetic_repairs.py --heldout competition/lean_repair/heldout_ids.jsonl \
+    python scripts/before_training/lean_repair/build_synthetic_repairs.py --split heldout \
+        --heldout competition/lean_repair/heldout_ids.jsonl \
         --oma <checkout> --fc <formal-conjectures workspace> --repl <repl binary> --out synthetic_repairs.jsonl
 """
 
@@ -17,6 +19,7 @@ import check_pool
 import lean_check
 import mutations
 import oma_corpus
+import problem_ids
 
 NAMES_PROGRAM = """
 open Lean in
@@ -36,7 +39,9 @@ open Lean in
 def load_theorem_names(session: lean_check.ReplSession, cache: Path) -> list[str]:
     """Every non-internal Mathlib theorem name, dumped once from a REPL environment and cached as text."""
     if not cache.exists():
-        result = session.check("import Mathlib\n" + NAMES_PROGRAM.replace("{path}", str(cache.resolve())), timeout=1800)
+        result = session.check(
+            "import Mathlib\n" + NAMES_PROGRAM.replace("{path}", str(cache.resolve())), timeout=1800
+        )
         if result.errors or result.fault or result.timed_out or not cache.exists():
             raise RuntimeError(f"could not dump Mathlib theorem names: {result.errors or result.fault or 'timeout'}")
     return cache.read_text().split("\n")
@@ -44,7 +49,8 @@ def load_theorem_names(session: lean_check.ReplSession, cache: Path) -> list[str
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--heldout", type=Path, required=True)
+    parser.add_argument("--split", choices=("heldout", "train"), required=True)
+    parser.add_argument("--heldout", type=Path, required=True, help="held-out ids; train mode excludes their groups")
     parser.add_argument("--oma", type=Path, required=True)
     parser.add_argument("--fc", type=Path, required=True)
     parser.add_argument("--repl", type=Path, required=True)
@@ -63,11 +69,18 @@ def main() -> None:
 
     held = [json.loads(line) for line in args.heldout.open()]
     proofs = oma_corpus.load(args.oma, "proofs")
-    sources = [
-        (row["group"], proofs[row["id"]])
-        for row in held
-        if row["type"] == "proofs" and row["id"] in proofs
-    ]
+    if args.split == "heldout":
+        sources = [
+            (row["group"], proofs[row["id"]]) for row in held if row["type"] == "proofs" and row["id"] in proofs
+        ]
+    else:
+        catalog = problem_ids.Catalog(args.oma / "data" / "catalog.json")
+        held_groups = {row["group"] for row in held}
+        sources = [
+            (group, lean_file)
+            for problem_id, lean_file in sorted(proofs.items())
+            if (group := catalog.group_key(problem_id)) not in held_groups
+        ]
     sources = [
         (group, f)
         for group, f in sources
@@ -106,8 +119,14 @@ def main() -> None:
                     continue
                 result = session.check(mutant["incorrect_proof"], timeout=args.mutant_timeout)
                 if result.timed_out or result.fault or not result.errors:
-                    rows.append({**status, "kind": "mutant", "error_type": mutant["error_type"],
-                                 "verdict": "timeout" if result.timed_out else "compiles" if not result.fault else "fault"})
+                    rows.append(
+                        {
+                            **status,
+                            "kind": "mutant",
+                            "error_type": mutant["error_type"],
+                            "verdict": "timeout" if result.timed_out else "compiles" if not result.fault else "fault",
+                        }
+                    )
                     continue
                 kept[mutant["error_type"]] = kept.get(mutant["error_type"], 0) + 1
                 rows.append(
@@ -129,12 +148,15 @@ def main() -> None:
         if lean_file.problem_id not in done:
             groups.setdefault((lean_check.split_header(lean_file.text)[0], group), []).append(lean_file)
     with args.out.open("a") as out:
+
         def on_done(key, rows: list) -> None:
             for row in rows:
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
             out.flush()
 
-        check_pool.run_grouped(workspace, ((k[1], v) for k, v in sorted(groups.items())), handle, args.workers, on_done)
+        check_pool.run_grouped(
+            workspace, ((k[1], v) for k, v in sorted(groups.items())), handle, args.workers, on_done
+        )
 
 
 if __name__ == "__main__":

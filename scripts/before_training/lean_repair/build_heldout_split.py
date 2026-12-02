@@ -37,7 +37,7 @@ def build_groups(oma_dir: Path, catalog: problem_ids.Catalog) -> dict[str, dict]
             groups[catalog.group_key(problem_id)][kind].append(problem_id)
             if kind == "proofs":
                 proof_lines[problem_id] = lean_file.code_lines
-    for key, members in groups.items():
+    for members in groups.values():
         lines = [proof_lines[p] for p in members["proofs"]]
         first = (members["proofs"] or members["statements"] or members["reductions"])[0]
         members["stratum"] = (

@@ -26,9 +26,29 @@ TOKEN = re.compile(r"[\w'.!?]+|[^\s\w]")
 SHINGLE = 5
 COMMON_SHARE = 0.05
 SCHEMA = (
-    "incorrect_proof", "correct_proof", "error", "line", "col", "line_at_error", "state_at_error", "error_type",
-    "source", "src_hash", "statement", "theorem", "correct_name", "incorrect_name", "problem_id", "group", "origin",
-    "rejected_pr", "accepted_pr", "same_author", "rejected_before_accepted", "error_count", "check_seconds",
+    "incorrect_proof",
+    "correct_proof",
+    "error",
+    "line",
+    "col",
+    "line_at_error",
+    "state_at_error",
+    "error_type",
+    "source",
+    "src_hash",
+    "statement",
+    "theorem",
+    "correct_name",
+    "incorrect_name",
+    "problem_id",
+    "group",
+    "origin",
+    "rejected_pr",
+    "accepted_pr",
+    "same_author",
+    "rejected_before_accepted",
+    "error_count",
+    "check_seconds",
 )
 
 
@@ -180,14 +200,19 @@ def main() -> None:
         "selected_by_origin": dict(collections.Counter(r["origin"] for r in selected)),
         "selected_groups": len({r["group"] for r in selected}),
         "selected_source_proofs": len({r["problem_id"] for r in selected}),
-        "proof_containment_histogram": dict(sorted(collections.Counter(
-            min(int(r["max_proof_containment"] * 10), 9) / 10 for r in candidates).items())),
-        "statement_containment_histogram": dict(sorted(collections.Counter(
-            min(int(r["max_statement_containment"] * 10), 9) / 10 for r in candidates).items())),
+        "proof_containment_histogram": dict(
+            sorted(collections.Counter(min(int(r["max_proof_containment"] * 10), 9) / 10 for r in candidates).items())
+        ),
+        "statement_containment_histogram": dict(
+            sorted(
+                collections.Counter(min(int(r["max_statement_containment"] * 10), 9) / 10 for r in candidates).items()
+            )
+        ),
         "check_seconds_total": round(sum(r.get("check_seconds") or 0 for r in selected), 1),
         "dropped_rows": [
             {"problem_id": r["problem_id"], "error_type": r["error_type"], "dup_of": r["dup_of"][:3]}
-            for r in candidates if "dup_of" in r
+            for r in candidates
+            if "dup_of" in r
         ],
     }
     (args.out / "dedup_report.json").write_text(json.dumps(report, indent=1) + "\n")

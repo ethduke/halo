@@ -53,7 +53,7 @@ def read_pairs(path: Path) -> list[dict]:
             continue
         accepted = int(row["accepted_pr"])
         for pr, author, created in zip(
-            row["failed_pr_numbers"].split(), row["failed_authors"].split(), row["failed_created"].split()
+            row["failed_pr_numbers"].split(), row["failed_authors"].split(), row["failed_created"].split(), strict=True
         ):
             pairs.append(
                 {
@@ -102,8 +102,9 @@ def main() -> None:
         rows = []
         for pair, rejected, accepted in items:
             bad = session.check(rejected, timeout=args.timeout)
-            good = session.check(accepted, theorem=oma_corpus.LeanFile("", "", Path(), accepted).main_theorem,
-                                 timeout=args.timeout)
+            good = session.check(
+                accepted, theorem=oma_corpus.LeanFile("", "", Path(), accepted).main_theorem, timeout=args.timeout
+            )
             verdict = "kept"
             if bad.fault or bad.timed_out:
                 verdict = "rejected_unchecked"
@@ -124,6 +125,7 @@ def main() -> None:
         return rows
 
     with args.out.open("w") as out:
+
         def on_done(_key, rows: list) -> None:
             for row in rows:
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
