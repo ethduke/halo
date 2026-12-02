@@ -1,5 +1,6 @@
-"""Modal jobs for the Lean proof-repair base rate: a smoke test of the Halo image and batched chat generation
-from gpt-oss on Halo's vLLM server image, one GPU each. Run from a machine with the Modal client signed in.
+"""Modal jobs for the Lean proof-repair base rate: a smoke test of the Halo image and batched chat generation,
+from Halo's vLLM server images or, for a model no engine serves, `model.generate` in the Halo image; one GPU each.
+Run from a machine with the Modal client signed in.
 
     modal run scripts/inference/lean_repair/modal_generate.py::smoke
     modal run scripts/inference/lean_repair/modal_generate.py::generate --requests r.jsonl --output g.jsonl \
@@ -7,6 +8,7 @@ from gpt-oss on Halo's vLLM server image, one GPU each. Run from a machine with 
 """
 
 import json
+import re
 import subprocess
 import time
 import urllib.error
@@ -25,6 +27,8 @@ CHAT_TEMPLATE = "/jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 REPO_ROOT = Path(__file__).resolve().parents[3] if modal.is_local() else Path("/")
 VOLUME_ROOT = "/mnt/halo"
 PORT = 8000
+ANSWER_MARKER = "<|content_text|>"  # Inkling 2 opens its answer with it, after the thinking message
+_SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
 
 app = modal.App("halo-lean-repair-base-rate")
 volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
@@ -52,9 +56,7 @@ vllm_inkling2_image = _server_image(VLLM_INKLING2_IMAGE)
 with halo_image.imports():
     import torch
     import transformers
-    from halo.model_loading.checkpoint_coverage import from_pretrained_verified
-    from halo.model_loading.finalization import finalize_loaded_model
-    from halo.model_loading.model_preparation import apply_family_patches
+    from halo.model_loading.parallel.frozen_models import load_frozen_auxiliary_model
 
 
 def _shell(command: str) -> str:
@@ -179,29 +181,28 @@ def generate_vllm_inkling2(requests: list[dict], config: dict) -> dict:
 
 @app.function(image=halo_image, gpu="B200", volumes={VOLUME_ROOT: volume}, timeout=3 * 3600, retries=0)
 def generate_transformers(requests: list[dict], config: dict) -> dict:
-    """Answer every request with `model.generate` in the Halo image, one row at a time, for a model no engine
-    serves. The reply is the raw decoded text, special tokens kept."""
+    """Answer requests with `model.generate` in the Halo image, for a model no engine serves: left-padded batches,
+    one seed per batch, and no new batch once `generate_budget_seconds` have passed, so fewer rows may come back.
+    `content` is the text after the last answer marker and `reasoning` everything before it."""
     started = time.monotonic()
-    model_config = transformers.AutoConfig.from_pretrained(config["model"])
-    attn_implementation = apply_family_patches(model_config, None)
     tokenizer = transformers.AutoTokenizer.from_pretrained(config["model"])
-    model = from_pretrained_verified(
-        getattr(transformers, config["model_class"]),
-        config["model"],
-        config=model_config,
-        attn_implementation=attn_implementation,
-        dtype=torch.bfloat16,
+    model = load_frozen_auxiliary_model(
+        config["model"], dtype=torch.bfloat16, trust_remote_code=False, reset_sinks=False, download_tag=None
     )
     model.to("cuda").eval()
-    finalize_loaded_model(model)
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = model.generation_config.pad_token_id
     ready = time.monotonic()
     rows = []
-    for index, request in enumerate(requests):
+    for first in range(0, len(requests), config["batch_size"]):
+        if time.monotonic() - ready > config["generate_budget_seconds"]:
+            break
+        batch = requests[first : first + config["batch_size"]]
         inputs = tokenizer.apply_chat_template(
-            request["messages"], add_generation_prompt=True, return_dict=True, return_tensors="pt"
+            [r["messages"] for r in batch], add_generation_prompt=True, padding=True, return_dict=True, return_tensors="pt"
         ).to("cuda")
-        prompt_tokens = inputs["input_ids"].shape[-1]
-        torch.manual_seed(config["seed"] + index)
+        torch.manual_seed(config["seed"] + first)
         with torch.no_grad():
             output = model.generate(
                 **inputs,
@@ -210,26 +211,28 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
                 temperature=config["temperature"],
                 top_p=config["top_p"],
             )
-        new_tokens = output[0][prompt_tokens:]
-        stopped = new_tokens.numel() < config["max_tokens"]
-        rows.append(
-            {
-                "id": request["id"],
-                "content": tokenizer.decode(new_tokens, skip_special_tokens=False),
-                "reasoning": None,
-                "finish_reason": "stop" if stopped else "length",
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": new_tokens.numel(),
-                "seed": config["seed"] + index,
-            }
-        )
-        print(f"{index + 1}/{len(requests)} {new_tokens.numel()} tokens, {time.monotonic() - ready:.0f} s", flush=True)
+        for request, prompt_mask, row in zip(batch, inputs["attention_mask"], output[:, inputs["input_ids"].shape[-1] :]):
+            new_tokens = row[row != tokenizer.pad_token_id]
+            text = tokenizer.decode(new_tokens, skip_special_tokens=False)
+            thinking, marker, answer = text.rpartition(ANSWER_MARKER)
+            rows.append(
+                {
+                    "id": request["id"],
+                    "content": _SPECIAL_TOKEN.sub("", answer).strip() if marker else "",
+                    "reasoning": thinking if marker else text,
+                    "finish_reason": "stop" if new_tokens.numel() < config["max_tokens"] else "length",
+                    "prompt_tokens": int(prompt_mask.sum()),
+                    "completion_tokens": new_tokens.numel(),
+                    "seed": config["seed"] + first,
+                }
+            )
+        print(f"{len(rows)}/{len(requests)} rows, {time.monotonic() - ready:.0f} s", flush=True)
     return {
         "rows": rows,
         "load_seconds": round(ready - started, 1),
         "generate_seconds": round(time.monotonic() - ready, 1),
         "gpu": _shell("nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader"),
-        "server_info": f"transformers {transformers.__version__}, model.generate, batch size 1",
+        "server_info": f"transformers {transformers.__version__}, model.generate, batch size {config['batch_size']}",
     }
 
 

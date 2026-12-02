@@ -9,7 +9,8 @@ rounds: 3
 sample_size: 200          # one row per source theorem
 
 # One entry per model: the Hub id and the Modal function that serves it; for vLLM, extra `vllm serve` arguments
-# and extra request fields; for transformers, the model class.
+# and extra request fields; for transformers, the rows per batch and the seconds of generation
+# after which no new batch starts.
 models:
   gpt-oss-20b:
     model: openai/gpt-oss-20b
@@ -28,4 +29,5 @@ models:
   inkling2-mini:
     model: thinkingmachines/Inkling-2-Mini
     server: transformers
-    model_class: Inkling2LoopForConditionalGeneration
+    batch_size: 32
+    generate_budget_seconds: 6000
