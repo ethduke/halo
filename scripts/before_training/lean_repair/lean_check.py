@@ -4,9 +4,13 @@ The workspace is a formal-conjectures checkout at open-math-agents' `upstreamCom
 which the merged statements and reductions are staged as the `OMAStatements` / `OMAReductions` libraries, the way
 open-math-agents' `tools/check.sh` does. Checks go through one long-lived Lean REPL per worker: a file's imports are
 loaded once as an environment, and the file's body (import lines blanked, so positions match the file) runs in it
-with `allTactics`, which pairs an error with the goal state of the tactic it sits in.
+with `allTactics`, which pairs an error with the goal state of the tactic it sits in. A REPL holds one import header:
+the first import maps Mathlib's `.olean` files shared, every further header copies them into private memory (6-8 GB
+for `import Mathlib`), so a new header starts a new process. A watcher kills a REPL whose macOS `phys_footprint`
+passes its cap; `ps` RSS leaves out compressed pages and would not see it grow.
 """
 
+import ctypes
 import json
 import os
 import queue
@@ -21,6 +25,47 @@ ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 LIBRARIES = (("statements", "OMAStatements", "S_"), ("reductions", "OMAReductions", "R_"))
 IMPORT_LINE = re.compile(r"^import\s+(\S+)\s*$")
 BUILT_PREFIXES = ("OMAStatements.", "OMAReductions.", "FormalConjectures")
+MEMORY_POLL_SECONDS = 1.0
+_LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+class _RusageInfoV0(ctypes.Structure):
+    _fields_ = [
+        ("ri_uuid", ctypes.c_uint8 * 16),
+        *(
+            (name, ctypes.c_uint64)
+            for name in (
+                "ri_user_time",
+                "ri_system_time",
+                "ri_pkg_idle_wkups",
+                "ri_interrupt_wkups",
+                "ri_pageins",
+                "ri_wired_size",
+                "ri_resident_size",
+                "ri_phys_footprint",
+                "ri_proc_start_abstime",
+                "ri_proc_exit_abstime",
+            )
+        ),
+    ]
+
+
+def get_footprint_mb(pid: int) -> float:
+    """macOS `phys_footprint` of `pid` in MB (private memory in RAM, compressed or swapped); 0 once it exited."""
+    info = _RusageInfoV0()
+    if _LIBC.proc_pid_rusage(pid, 0, ctypes.byref(info)) != 0:
+        return 0.0
+    return info.ri_phys_footprint / 2**20
+
+
+def reject_over_budget(workers: int, limit_mb: float) -> None:
+    """Refuse REPL caps that add up past half the host's RAM."""
+    budget = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**20 / 2
+    if workers * limit_mb > budget:
+        raise SystemExit(
+            f"{workers} REPLs capped at {limit_mb:.0f} MB may hold {workers * limit_mb:.0f} MB, over half the RAM "
+            f"({budget:.0f} MB): lower --workers or --memory-limit-mb"
+        )
 
 
 def module_suffix(problem_id: str) -> str:
@@ -67,12 +112,22 @@ class CheckResult:
 
 
 class LeanWorkspace:
-    def __init__(self, fc_dir: Path, oma_dir: Path, repl_bin: Path):
+    def __init__(self, fc_dir: Path, oma_dir: Path, repl_bin: Path, memory_limit_mb: float = 6000):
         self.fc_dir = fc_dir
         self.oma_dir = oma_dir
         self.repl_bin = repl_bin
+        self.memory_limit_mb = memory_limit_mb
         self._built: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._lean_path: str | None = None
+
+    def get_lean_path(self) -> str:
+        """The workspace's `LEAN_PATH`, read once from `lake env`, so a REPL runs as its own process."""
+        if self._lean_path is None:
+            self._lean_path = subprocess.run(
+                ["lake", "env", "printenv", "LEAN_PATH"], cwd=self.fc_dir, capture_output=True, text=True, check=True
+            ).stdout.strip()
+        return self._lean_path
 
     def stage(self) -> None:
         """Copy open-math-agents' statements and reductions into the checkout as Lean libraries (idempotent)."""
@@ -110,34 +165,48 @@ class LeanWorkspace:
 
 
 class ReplSession:
-    """One Lean REPL process; environments for import sets are cached and the process restarts on a timeout."""
+    """One Lean REPL process holding one import header; it restarts on a new header, a timeout or its memory cap."""
 
-    def __init__(self, workspace: LeanWorkspace, max_envs: int = 12):
+    def __init__(self, workspace: LeanWorkspace):
         self.workspace = workspace
-        self.max_envs = max_envs
+        self.peak_footprint_mb = 0.0
         self._proc: subprocess.Popen | None = None
-        self._envs: dict[tuple[str, ...], int] = {}
+        self._imports: tuple[str, ...] | None = None
+        self._env_id: int | None = None
+        self._over_cap = threading.Event()
 
     def close(self) -> None:
         if self._proc is not None:
             self._proc.kill()
             self._proc.wait()
             self._proc = None
-        self._envs = {}
+        self._imports, self._env_id = None, None
 
     def _start(self) -> None:
         self.close()
+        self._over_cap = threading.Event()
         self._proc = subprocess.Popen(
-            ["lake", "env", str(self.workspace.repl_bin)],
+            [str(self.workspace.repl_bin)],
             cwd=self.workspace.fc_dir,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
-            env={**os.environ, "LEAN_NUM_THREADS": "1"},
+            env={**os.environ, "LEAN_PATH": self.workspace.get_lean_path(), "LEAN_NUM_THREADS": "1"},
         )
         self._replies: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, args=(self._proc, self._replies), daemon=True).start()
+        threading.Thread(target=self._watch, args=(self._proc, self._over_cap), daemon=True).start()
+
+    def _watch(self, proc: subprocess.Popen, over_cap: threading.Event) -> None:
+        while proc.poll() is None:
+            footprint = get_footprint_mb(proc.pid)
+            self.peak_footprint_mb = max(self.peak_footprint_mb, footprint)
+            if footprint > self.workspace.memory_limit_mb:
+                over_cap.set()
+                proc.kill()
+                return
+            time.sleep(MEMORY_POLL_SECONDS)
 
     @staticmethod
     def _read(proc: subprocess.Popen, replies: queue.Queue) -> None:
@@ -166,17 +235,17 @@ class ReplSession:
         return json.loads(reply)
 
     def _env(self, imports: tuple[str, ...], timeout: float) -> int | str:
-        if imports not in self._envs:
-            if self._proc is None or len(self._envs) >= self.max_envs:
-                self._start()
+        if self._proc is None or imports != self._imports:
+            self._start()
             reply = self._send({"cmd": "\n".join(f"import {m}" for m in imports)}, timeout)
             if reply is None:
-                return "import timed out"
+                return "memory_limit" if self._over_cap.is_set() else "import timed out"
             errors = [m["data"] for m in reply.get("messages", []) if m.get("severity") == "error"]
             if "env" not in reply or errors:
+                self.close()
                 return "; ".join(errors) or reply.get("message", "import failed")
-            self._envs[imports] = reply["env"]
-        return self._envs[imports]
+            self._imports, self._env_id = imports, reply["env"]
+        return self._env_id
 
     def check(self, source: str, theorem: str | None = None, timeout: float = 300) -> CheckResult:
         """Compile `source`; with `theorem`, also read its axioms through an appended `#print axioms`."""
@@ -193,6 +262,8 @@ class ReplSession:
         reply = self._send({"cmd": text, "env": env, "allTactics": True}, timeout)
         seconds = time.monotonic() - start
         if reply is None:
+            if self._over_cap.is_set():
+                return CheckResult([], [], seconds, fault="memory_limit")
             return CheckResult([], [], seconds, timed_out=True)
         if "messages" not in reply and "message" in reply:
             return CheckResult([], [], seconds, fault=reply["message"])

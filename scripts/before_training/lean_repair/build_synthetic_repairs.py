@@ -63,7 +63,8 @@ def main() -> None:
     parser.add_argument("--keep-per-type", type=int, default=2, help="failing mutants kept per source and type")
     parser.add_argument("--source-timeout", type=float, default=120)
     parser.add_argument("--mutant-timeout", type=float, default=60)
-    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--memory-limit-mb", type=float, default=6000, help="cap on each REPL's phys_footprint")
     parser.add_argument("--seed", type=int, default=20261202)
     args = parser.parse_args()
 
@@ -94,7 +95,8 @@ def main() -> None:
     done = set()
     if args.out.exists():
         done = {json.loads(line)["problem_id"] for line in args.out.open()}
-    workspace = lean_check.LeanWorkspace(args.fc, args.oma, args.repl)
+    lean_check.reject_over_budget(args.workers, args.memory_limit_mb)
+    workspace = lean_check.LeanWorkspace(args.fc, args.oma, args.repl, args.memory_limit_mb)
     workspace.stage()
     names_session = lean_check.ReplSession(workspace)
     index = mutations.NameIndex(load_theorem_names(names_session, args.names_cache))
@@ -109,7 +111,14 @@ def main() -> None:
             if not base.accepted:
                 rows.append({**status, "verdict": "source_fails", "fault": bool(base.fault or base.timed_out)})
                 continue
-            rows.append({**status, "verdict": "source_ok", "check_seconds": round(base.seconds, 1)})
+            rows.append(
+                {
+                    **status,
+                    "verdict": "source_ok",
+                    "check_seconds": round(base.seconds, 1),
+                    "repl_peak_mb": round(session.peak_footprint_mb),
+                }
+            )
             mutant_rng = random.Random(f"{args.seed}:{lean_file.problem_id}")
             candidates = mutations.theorem_substitutions(source, base.tactics, index, mutant_rng, args.per_type)
             candidates += mutations.tactic_substitutions(source, base.tactics, mutant_rng, args.per_type)

@@ -4,9 +4,10 @@ Input is a CSV of rejected-then-accepted proof pairs (`problem_id`, `failed_pr_n
 `failed_created`, `accepted_pr`, `accepted_author`, `accepted_created`, space-separated where a column holds several
 PRs). Both proofs are read from the PRs' head commits (`refs/pull/<n>/head`, fetched into the checkout) and compiled
 on Lean 4.33.1. A pair is kept when the rejected proof has an error-severity message, so a rejection for a lint
-reason drops out, and the accepted proof compiles with only the standard axioms.
+reason drops out, and the accepted proof compiles with only the standard axioms. `--multi-commit` adds the
+candidates `find_multicommit_pairs.py` writes (an earlier commit's proof and the merged one), checked the same way.
 
-    python scripts/before_training/lean_repair/collect_real_repairs.py --pairs pairs_strict.csv \
+    python scripts/before_training/lean_repair/collect_real_repairs.py --pairs pairs_strict.csv --multi-commit multi.jsonl \
         --oma <checkout> --fc <formal-conjectures workspace> --repl <repl binary> --out real_repairs.jsonl
 """
 
@@ -69,33 +70,50 @@ def read_pairs(path: Path) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--pairs", type=Path, required=True)
+    parser.add_argument("--pairs", type=Path, help="CSV of rejected-then-accepted PRs (find_repair_pairs.py)")
+    parser.add_argument(
+        "--multi-commit", type=Path, help="JSONL of multi-commit candidates (find_multicommit_pairs.py)"
+    )
     parser.add_argument("--oma", type=Path, required=True)
     parser.add_argument("--fc", type=Path, required=True)
     parser.add_argument("--repl", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--memory-limit-mb", type=float, default=6000, help="cap on each REPL's phys_footprint")
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
 
+    if not (args.pairs or args.multi_commit):
+        raise SystemExit("give --pairs, --multi-commit or both")
     catalog = problem_ids.Catalog(args.oma / "data" / "catalog.json")
-    pairs = read_pairs(args.pairs)
-    wanted = {}
-    for pair in pairs:
-        path = f"proofs/{pair['problem_id']}.lean"
-        wanted[pair["rejected_pr"]] = path
-        wanted[pair["accepted_pr"]] = path
-    texts = fetch_pr_files(args.oma, wanted)
-    print(f"{len(pairs)} rejected PRs; {len(texts)} of {len(wanted)} PR files read", flush=True)
+    triples = []
+    if args.pairs:
+        pairs = read_pairs(args.pairs)
+        wanted = {}
+        for pair in pairs:
+            path = f"proofs/{pair['problem_id']}.lean"
+            wanted[pair["rejected_pr"]] = path
+            wanted[pair["accepted_pr"]] = path
+        texts = fetch_pr_files(args.oma, wanted)
+        print(f"{len(pairs)} rejected PRs; {len(texts)} of {len(wanted)} PR files read", flush=True)
+        for pair in pairs:
+            rejected, accepted = texts.get(pair["rejected_pr"]), texts.get(pair["accepted_pr"])
+            if rejected is not None and accepted is not None:
+                triples.append(({**pair, "source": "rejected_pr"}, rejected, accepted))
+    if args.multi_commit:
+        for line in args.multi_commit.open():
+            row = json.loads(line)
+            rejected, accepted = row.pop("incorrect_proof"), row.pop("correct_proof")
+            triples.append(({**row, "source": "multi_commit"}, rejected, accepted))
 
     jobs: dict[tuple, list] = {}
-    for pair in pairs:
-        rejected, accepted = texts.get(pair["rejected_pr"]), texts.get(pair["accepted_pr"])
-        if rejected is None or accepted is None or rejected.strip() == accepted.strip():
-            continue
-        jobs.setdefault(lean_check.split_header(accepted)[0], []).append((pair, rejected, accepted))
+    for pair, rejected, accepted in triples:
+        if rejected.strip() != accepted.strip():
+            jobs.setdefault(lean_check.split_header(accepted)[0], []).append((pair, rejected, accepted))
+    print(f"{sum(map(len, jobs.values()))} pairs to check under {len(jobs)} import headers", flush=True)
 
-    workspace = lean_check.LeanWorkspace(args.fc, args.oma, args.repl)
+    lean_check.reject_over_budget(args.workers, args.memory_limit_mb)
+    workspace = lean_check.LeanWorkspace(args.fc, args.oma, args.repl, args.memory_limit_mb)
     workspace.stage()
 
     def handle(session: lean_check.ReplSession, _key, items: list) -> list:

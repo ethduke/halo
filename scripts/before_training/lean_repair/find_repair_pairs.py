@@ -57,7 +57,19 @@ def search_slice(start: datetime.datetime, end: datetime.datetime) -> list[dict]
 def first_proof_adds(oma_dir: Path) -> dict[str, tuple[int, str]]:
     """`{problem id: (PR, commit date)}` for the commit on main that first added each proof file."""
     log = subprocess.run(
-        ["git", "log", "--reverse", "--diff-filter=A", "--name-only", "--format=@%s%x09%cI", "main", "--", "proofs/"],
+        [
+            "git",
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--reverse",
+            "--diff-filter=A",
+            "--name-only",
+            "--format=@%s%x09%cI",
+            "main",
+            "--",
+            "proofs/",
+        ],
         cwd=oma_dir,
         capture_output=True,
         text=True,
@@ -89,8 +101,12 @@ def pr_metadata(numbers: list[int]) -> dict[int, tuple[str, str]]:
     return out
 
 
-def batch_proof_ids(number: int) -> list[str]:
-    files = gh(f"repos/{REPO}/pulls/{number}/files", "-F", "per_page=100")
+def find_batch_proof_ids(number: int) -> list[str] | None:
+    """The proof ids a batch PR's file list names, or None when GitHub will not serve the list."""
+    try:
+        files = gh("-X", "GET", f"repos/{REPO}/pulls/{number}/files", "-F", "per_page=100")
+    except RuntimeError:
+        return None
     return [m.group(1) for f in files if (m := PROOF_PATH.match(f["filename"]))]
 
 
@@ -116,18 +132,21 @@ def main() -> None:
     print(f"{len(adds)} proof files added on main", flush=True)
 
     rejected: dict[str, list[dict]] = {}
-    batches = 0
+    batches = unreadable = 0
     for item in failed:
         title = item["title"]
         if BATCH_TITLE.match(title):
             batches += 1
-            ids = batch_proof_ids(item["number"])
+            ids = find_batch_proof_ids(item["number"])
+            if ids is None:
+                unreadable += 1
+                continue
         else:
             ids = [TITLE_TAG.sub("", title).strip()]
         for problem_id in ids:
             if problem_id in adds and adds[problem_id][0] != item["number"]:
                 rejected.setdefault(problem_id, []).append(item)
-    print(f"{batches} batch PRs read through their file lists; {len(rejected)} ids paired", flush=True)
+    print(f"{batches} batch PRs ({unreadable} file lists unreadable); {len(rejected)} ids paired", flush=True)
 
     meta = pr_metadata(sorted({adds[problem_id][0] for problem_id in rejected}))
     with args.out.open("w", newline="") as out:
