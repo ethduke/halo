@@ -41,7 +41,7 @@ def check_row(row: dict, session: ReplSession, args: argparse.Namespace, cache: 
     raw = row.get(args.candidate_field)
     if not isinstance(raw, str):
         return _unchecked(f"no string field {args.candidate_field!r}")
-    candidate_text = extract_lean_block(raw)
+    candidate_text, cut_off = extract_lean_block(raw)
     if candidate_text is None:
         return _unchecked("the response has code fences but no Lean block", check="no_lean_block")
     reference = parse_source(_reference_text(row, args.reference_field), args.default_header)
@@ -54,12 +54,13 @@ def check_row(row: dict, session: ReplSession, args: argparse.Namespace, cache: 
         target = names[-1]  # the paper's files end with the theorem; earlier ones are its helper lemmas
     limits = CheckLimits(timeout=args.timeout, probe_timeout=args.probe_timeout)
     verdict = check_candidate(session, candidate, reference, target, limits, cache)
-    return {"target": target, **verdict}
+    return {"target": target, "cut_off": cut_off, **verdict}
 
 
 def _unchecked(detail: str, check: str = "bad_row") -> dict:
     return {
         "target": None,
+        "cut_off": False,
         "compiles": False,
         "paper_pass": False,
         "strict_pass": False,
@@ -115,6 +116,7 @@ def _summary(verdicts: list[dict], stats: dict, wall: float) -> dict:
         "rows": len(verdicts),
         "paper_pass": sum(v["paper_pass"] for v in verdicts),
         "strict_pass": sum(v["strict_pass"] for v in verdicts),
+        "cut_off": sum(v["cut_off"] for v in verdicts),
         "failure_checks": dict(reasons.most_common()),
         "seconds_per_check_median": round(statistics.median(seconds), 2) if seconds else None,
         "seconds_per_check_mean": round(statistics.fmean(seconds), 2) if seconds else None,

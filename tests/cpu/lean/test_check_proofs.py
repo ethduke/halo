@@ -32,6 +32,13 @@ CASES = {
     "good_without_imports": (REFERENCE, REFERENCE.removeprefix("import Mathlib\n"), True, set()),
     # A header-less Workbook file names `sin` and `π` unqualified: only the default header's `open Real` resolves them.
     "workbook_without_imports": (WORKBOOK, WORKBOOK, True, set()),
+    # A response cut at the token limit inside its last Lean block: that final draft is graded, not the earlier one.
+    "cut_off_response": (
+        REFERENCE,
+        f"```lean\n{REFERENCE.replace('positivity', 'sorry')}```\nFixed:\n```lean\n{REFERENCE}",
+        True,
+        set(),
+    ),
     "sorry": (REFERENCE, REFERENCE.replace("positivity", "sorry"), True, {"sorry"}),
     "admit": (REFERENCE, REFERENCE.replace("positivity", "admit"), True, {"sorry"}),
     "native_decide": (DECIDE, DECIDE.replace("norm_num", "native_decide"), True, {"axioms"}),
@@ -139,6 +146,7 @@ def test_the_good_proof_reports_its_axioms_and_time(verdicts):
     assert set(verdict["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
     assert verdict["seconds"] > 0 and verdict["target"] == "halo_check" and not verdict["header_added"]
     assert verdicts["good_without_imports"]["header_added"]
+    assert verdicts["cut_off_response"]["cut_off"] and not verdicts["good"]["cut_off"]
 
 
 def test_real_rows(profile, verdicts):

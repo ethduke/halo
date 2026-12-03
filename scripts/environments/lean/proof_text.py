@@ -18,7 +18,8 @@ _IMPORT_LINE = re.compile(r"^\s*(?:public\s+)?(?:meta\s+)?import\b")
 _ATTRIBUTES = re.compile(r"^@\[[^\]]*\]\s*")
 _MODIFIERS = frozenset({"private", "protected", "noncomputable", "partial", "unsafe", "nonrec", "public", "meta"})
 _IDENT = re.compile(r"[^\s(){}\[\]:,⦃⦄]+")
-_FENCE = re.compile(r"```(?:lean4?|Lean4?)?[ \t]*\n(.*?)```", re.DOTALL)
+_FENCE_OPEN = re.compile(r"```([^\s`]*)[ \t]*\n")
+_LEAN_FENCE_LANGUAGES = frozenset({"", "lean", "lean4", "Lean", "Lean4"})
 
 THEOREM_KINDS = frozenset({"theorem", "lemma"})
 # Commands that change what a statement means or how it is checked. A candidate may not add one the reference
@@ -133,13 +134,24 @@ class LeanSource:
         return [" ".join(c.text.split()) for c in self.commands if c.kind in DEFINITION_KINDS]
 
 
-def extract_lean_block(response: str) -> str | None:
-    """The last fenced Lean block of a model response; the text itself when it has no fence; ``None`` when it has
-    fences but no Lean block."""
+def extract_lean_block(response: str) -> tuple[str | None, bool]:
+    """The last fenced Lean block of a model response and whether its fence is left open. A response cut at the
+    token limit inside a Lean block yields that unclosed block, its final draft. The text itself when it has no
+    fence; ``None`` when it has fences but no Lean block."""
     if "```" not in response:
-        return response
-    blocks = _FENCE.findall(response)
-    return blocks[-1] if blocks else None
+        return response, False
+    block, cut_off, pos = None, False, 0
+    while (opening := _FENCE_OPEN.search(response, pos)) is not None:
+        close = response.find("```", opening.end())
+        is_lean = opening.group(1) in _LEAN_FENCE_LANGUAGES
+        if close == -1:
+            if is_lean:
+                block, cut_off = response[opening.end() :], True
+            break
+        if is_lean:
+            block = response[opening.end() : close]
+        pos = close + 3
+    return block, cut_off
 
 
 def _split_header(text: str, blanked: str) -> tuple[list[str], int]:

@@ -76,9 +76,26 @@ def test_the_skeleton_keeps_the_statement_and_drops_the_proof_and_later_commands
 
 def test_extract_lean_block_takes_the_last_fenced_block():
     response = "first\n```lean\ntheorem a : True := trivial\n```\nthen\n```lean4\ntheorem b : True := trivial\n```"
-    assert extract_lean_block(response).strip() == "theorem b : True := trivial"
-    assert extract_lean_block("theorem c : True := trivial") == "theorem c : True := trivial"
-    assert extract_lean_block("```python\nprint(1)\n```") is None
+    block, cut_off = extract_lean_block(response)
+    assert block.strip() == "theorem b : True := trivial" and not cut_off
+    assert extract_lean_block("theorem c : True := trivial") == ("theorem c : True := trivial", False)
+    assert extract_lean_block("```python\nprint(1)\n```") == (None, False)
+
+
+def test_extract_lean_block_skips_other_languages_between_lean_blocks():
+    response = "```lean\ntheorem a : True := trivial\n```\n```python\nprint(1)\n```\ndone"
+    assert extract_lean_block(response) == ("theorem a : True := trivial\n", False)
+
+
+def test_extract_lean_block_grades_the_final_draft_of_a_cut_off_answer():
+    draft = "theorem b : True := by\n  trivial"
+    response = f"```lean\ntheorem a : True := sorry\n```\nBetter:\n```lean4\n{draft}"
+    assert extract_lean_block(response) == (draft, True)
+    # Cut inside a non-Lean block: the last closed Lean block stands.
+    assert extract_lean_block("```lean\ntheorem a : True := trivial\n```\n```python\nprint(") == (
+        "theorem a : True := trivial\n",
+        False,
+    )
 
 
 REFERENCE = "import Mathlib\n\ndef f (n : ℕ) : ℕ := n + 1\n\ntheorem t : f 1 = 2 := by decide\n"
