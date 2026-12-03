@@ -88,5 +88,5 @@ models:
       low:     {1024: 21, 2048: 39, 4096: 69, 8192: 78, 16384: 81}
       default: {2048: 6, 4096: 14, 8192: 35, 16384: 61}
     # 46 items pass at both efforts, 35 only at low, 15 only at the default. One seed each, and no request was
-    # refused here, so the 43 items the default run sent again sampled with another seed than this run's.
+    # refused here: 42 items sampled with another seed than in the default run, which sent refused requests again.
     # Not in results/: the per-item files hold the earlier four entries only.
