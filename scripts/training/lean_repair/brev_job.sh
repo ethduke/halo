@@ -20,7 +20,7 @@
 #
 # BREV_INSTANCE names the instance (default halo-mini), HALO_IMAGE the image (default the Hopper 1.3.0 pin; a B200
 # takes blackwell-1.3.0), BREV_SCRATCH the scratch directory under the instance's home (default workspace/halo-scratch,
-# which Brev keeps across a stop), JOB_HOURS the hours after which the job is killed (default 3) and LEDGER the file
+# which Brev keeps across a stop), JOB_HOURS the hours after which the job is killed (default 3), BREV_MIN_FREE_GB the free disk a start needs (default 100) and LEDGER the file
 # that collects each job's seconds. BREV_STOP_AFTER=1 makes `wait` stop the instance once the output is fetched.
 # The instance bills from start to stop, so the ledger's job seconds are a lower bound of what was paid for.
 set -euo pipefail
@@ -36,9 +36,9 @@ remote_job=$scratch/jobs/$job
 
 # Refuses a host the image cannot run on, a GPU or a disk already in use, and a second job; then starts the container.
 start_on_instance() {
-  ssh "$instance" bash -s -- "$scratch" "$job" "$image" "${JOB_HOURS:-3}" <<'REMOTE'
+  ssh "$instance" bash -s -- "$scratch" "$job" "$image" "${JOB_HOURS:-3}" "${BREV_MIN_FREE_GB:-100}" <<'REMOTE'
 set -euo pipefail
-scratch=$HOME/$1 job=$2 image=$3 hours=$4
+scratch=$HOME/$1 job=$2 image=$3 hours=$4 min_free=$5
 dir=$scratch/jobs/$job
 [ "$(uname -m)" = x86_64 ] || { echo "the Halo images are x86_64 only, this host is $(uname -m)" >&2; exit 1; }
 driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
@@ -51,7 +51,7 @@ running=$(docker ps --filter label=halo-brev-job --format '{{.Names}}')
 [ ! -e "$dir/started" ] || { echo "job $job already ran here; pick another name" >&2; exit 1; }
 mkdir -p "$scratch/hf" "$scratch/tmp" "$scratch/models" "$dir/in" "$dir/out"
 free=$(df -BG --output=avail "$scratch" | tail -1 | tr -dc 0-9)
-[ "$free" -ge 100 ] || { echo "only $free GB free under $scratch" >&2; exit 1; }
+[ "$free" -ge "$min_free" ] || { echo "only $free GB free under $scratch" >&2; exit 1; }
 docker run -d --rm --name "$job" --label halo-brev-job --gpus all --shm-size=16g \
   -e HF_HOME="$scratch/hf" -e HF_DATASETS_CACHE="$scratch/hf/datasets" -e TMPDIR="$scratch/tmp" \
   -e HALO_DATA_ROOT="$scratch" -e CODE="$scratch/code" -e JOBS="$scratch/jobs" -e MODELS="$scratch/models" \
