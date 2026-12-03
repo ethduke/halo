@@ -3,10 +3,13 @@
 Theorem substitution (`thme`) swaps one Mathlib lemma a tactic uses for a lexically close one: same namespace and
 the same `_`-separated name with one token replaced, or two tokens exchanged (`lt_of_le` / `le_of_lt`). Tactic
 substitution (`tme`) swaps a tactic for another of its equivalence class. Both edit only text inside a tactic the
-REPL reported for the compiled correct proof, so a statement is never touched.
+REPL reported for the compiled correct proof, so a statement is never touched. Rename substitution (`rename`)
+writes one lemma under the name it had before a Mathlib rename whose deprecated alias is gone at the pin
+(`build_rename_map.py`), the error a proof written for an older Mathlib hits.
 """
 
 import collections
+import json
 import random
 import re
 
@@ -147,6 +150,49 @@ def theorem_substitutions(
                 "incorrect_proof": source[:start] + replacement + source[end:],
                 "correct_name": full,
                 "incorrect_name": choice,
+            }
+        )
+    return mutants
+
+
+def load_removed_renames(path) -> dict[str, list[str]]:
+    """`new name -> old names` from `build_rename_map.py`, keeping only old names the pin no longer declares."""
+    renames: dict[str, list[str]] = collections.defaultdict(list)
+    for row in json.loads(path.read_text())["renames"]:
+        if row["removed"]:
+            renames[row["new"]].append(row["old"])
+    return dict(renames)
+
+
+def rename_substitutions(
+    source: str, tactics: list[dict], renames: dict[str, list[str]], rng: random.Random, limit: int
+) -> list[dict]:
+    """Up to `limit` mutants, each writing one lemma occurrence under a name Mathlib removed after renaming it."""
+    sites = {}
+    for tactic in tactics:
+        if not tactic.get("endPos"):
+            continue
+        start, end = _span_text(source, tactic)
+        used = set(tactic.get("usedConstants", ()))
+        for match in IDENT.finditer(source, start, end):
+            token = match.group()
+            full = token if token in used else next((c for c in used if c.endswith("." + token)), None)
+            if full in renames:
+                sites.setdefault(match.start(), (match.end(), token, full))
+    picked = list(sites.items())
+    rng.shuffle(picked)
+    mutants = []
+    for start, (end, token, full) in picked[:limit]:
+        old = rng.choice(renames[full])
+        # the token omits the namespaces `open` supplies; write the old name with the same prefix left off
+        omitted = full[: len(full) - len(token)]
+        replacement = old[len(omitted) :] if old.startswith(omitted) else old
+        mutants.append(
+            {
+                "error_type": "rename",
+                "incorrect_proof": source[:start] + replacement + source[end:],
+                "correct_name": full,
+                "incorrect_name": old,
             }
         )
     return mutants

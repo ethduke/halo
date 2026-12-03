@@ -1,7 +1,7 @@
 """Synthetic repair rows: APRIL-style mutants of held-out or training proofs that fail to compile, with goal state.
 
 Each source proof is compiled first and must pass (no error, standard axioms only, inside the time limit); its
-tactic list then seeds theorem- and tactic-substitution mutants (`mutations.py`), and a mutant is kept when it
+tactic list then seeds theorem- and tactic-substitution mutants, and with `--renames` rename mutants (`mutations.py`), and a mutant is kept when it
 fails with an error-severity message. A mutant that times out or still compiles is dropped. `--split heldout` reads
 the proofs `--heldout` lists; `--split train` reads every proof whose source-problem group is not held out.
 
@@ -123,6 +123,8 @@ def main() -> None:
     parser.add_argument(
         "--stratify", action="store_true", help="sample by (family, length bucket) in proportion, not the first N"
     )
+    parser.add_argument("--renames", type=Path, help="rename map (build_rename_map.py): adds `rename` mutants")
+    parser.add_argument("--types", default="thme,tme,rename", help="mutation types to build, comma-separated")
     parser.add_argument("--seed", type=int, default=20261202)
     parser.add_argument("--export-sources", type=Path, help="write the selected sources as JSONL and stop")
     parser.add_argument("--sources", type=Path, help="JSONL from --export-sources, read instead of selecting")
@@ -158,6 +160,8 @@ def main() -> None:
     names_session = lean_check.ReplSession(workspace)
     index = mutations.NameIndex(load_theorem_names(names_session, args.names_cache))
     names_session.close()
+    renames = mutations.load_removed_renames(args.renames) if args.renames else {}
+    types = set(args.types.split(","))
 
     def handle(session: lean_check.ReplSession, group: str, items: list) -> list:
         rows = []
@@ -185,8 +189,13 @@ def main() -> None:
                 }
             )
             mutant_rng = random.Random(f"{args.seed}:{lean_file.problem_id}")
-            candidates = mutations.theorem_substitutions(source, base.tactics, index, mutant_rng, args.per_type)
-            candidates += mutations.tactic_substitutions(source, base.tactics, mutant_rng, args.per_type)
+            candidates = []
+            if "thme" in types:
+                candidates += mutations.theorem_substitutions(source, base.tactics, index, mutant_rng, args.per_type)
+            if "tme" in types:
+                candidates += mutations.tactic_substitutions(source, base.tactics, mutant_rng, args.per_type)
+            if "rename" in types:
+                candidates += mutations.rename_substitutions(source, base.tactics, renames, mutant_rng, args.per_type)
             kept: dict[str, int] = {}
             for mutant in candidates:
                 if kept.get(mutant["error_type"], 0) >= args.keep_per_type:
