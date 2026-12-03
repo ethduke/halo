@@ -1,5 +1,7 @@
 # Measured base rates of untuned models on Lean proof repair (run_base_rate.sh with base_rate.yaml), 2026-12-02.
 # Provisional: the items are a sample of APRIL's test split on Lean 4.22.0-rc4, not the Lean 4.33.1 held-out set.
+# Per item, in results/: item_outcomes.jsonl holds each model's outcome, finish reason, tokens and seed per round;
+# attempts.jsonl holds each answer (without the reasoning) and the compiler feedback the next round received.
 items:
   dataset: uw-math-ai/APRIL (test split)
   lean: v4.22.0-rc4
