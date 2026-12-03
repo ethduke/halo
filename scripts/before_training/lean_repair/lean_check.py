@@ -6,8 +6,9 @@ open-math-agents' `tools/check.sh` does. Checks go through one long-lived Lean R
 loaded once as an environment, and the file's body (import lines blanked, so positions match the file) runs in it
 with `allTactics`, which pairs an error with the goal state of the tactic it sits in. A REPL holds one import header:
 the first import maps Mathlib's `.olean` files shared, every further header copies them into private memory (6-8 GB
-for `import Mathlib`), so a new header starts a new process. A watcher kills a REPL whose macOS `phys_footprint`
-passes its cap; `ps` RSS leaves out compressed pages and would not see it grow.
+for `import Mathlib`), so a new header starts a new process. A watcher kills a REPL whose private memory passes its
+cap: macOS `phys_footprint` (`ps` RSS leaves out compressed pages), Linux anonymous RSS plus swap (mapped `.olean`
+files are shared and not counted).
 """
 
 import ctypes
@@ -16,6 +17,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -26,7 +28,9 @@ LIBRARIES = (("statements", "OMAStatements", "S_"), ("reductions", "OMAReduction
 IMPORT_LINE = re.compile(r"^import\s+(\S+)\s*$")
 BUILT_PREFIXES = ("OMAStatements.", "OMAReductions.", "FormalConjectures")
 MEMORY_POLL_SECONDS = 1.0
+_MACOS = sys.platform == "darwin"
 _LIBC = ctypes.CDLL(None, use_errno=True)
+_CGROUP_MEMORY_MAX = Path("/sys/fs/cgroup/memory.max")
 
 
 class _RusageInfoV0(ctypes.Structure):
@@ -51,16 +55,36 @@ class _RusageInfoV0(ctypes.Structure):
 
 
 def get_footprint_mb(pid: int) -> float:
-    """macOS `phys_footprint` of `pid` in MB (private memory in RAM, compressed or swapped); 0 once it exited."""
-    info = _RusageInfoV0()
-    if _LIBC.proc_pid_rusage(pid, 0, ctypes.byref(info)) != 0:
+    """Private memory of `pid` in MB, in RAM, compressed or swapped; 0 once it exited."""
+    if _MACOS:
+        info = _RusageInfoV0()
+        if _LIBC.proc_pid_rusage(pid, 0, ctypes.byref(info)) != 0:
+            return 0.0
+        return info.ri_phys_footprint / 2**20
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+    except (FileNotFoundError, ProcessLookupError):
         return 0.0
-    return info.ri_phys_footprint / 2**20
+    fields = {
+        k: int(v.split()[0])
+        for k, _, v in (line.partition(":") for line in status.splitlines())
+        if v.strip().endswith("kB")
+    }
+    return (fields.get("RssAnon", 0) + fields.get("VmSwap", 0)) / 1024
+
+
+def resolve_memory_mb() -> float:
+    """The RAM this process may use, in MB: the host's, or a cgroup v2 limit (a container's) when that is lower."""
+    host = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**20
+    if _MACOS or not _CGROUP_MEMORY_MAX.is_file():
+        return host
+    limit = _CGROUP_MEMORY_MAX.read_text().strip()
+    return host if limit == "max" else min(host, int(limit) / 2**20)
 
 
 def reject_over_budget(workers: int, limit_mb: float) -> None:
-    """Refuse REPL caps that add up past half the host's RAM."""
-    budget = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**20 / 2
+    """Refuse REPL caps that add up past half the RAM this process may use."""
+    budget = resolve_memory_mb() / 2
     if workers * limit_mb > budget:
         raise SystemExit(
             f"{workers} REPLs capped at {limit_mb:.0f} MB may hold {workers * limit_mb:.0f} MB, over half the RAM "
@@ -144,6 +168,23 @@ class LeanWorkspace:
             if f'name = "{lib}"' not in text:
                 text += f'\n[[lean_lib]]\nname = "{lib}"\nglobs = ["{lib}.+"]\n'
         lakefile.write_text(text)
+
+    def prebuild(self, modules: set[str], timeout: int = 6 * 3600) -> int:
+        """Build `modules` (those `build` would build) in one parallel `lake build`; returns how many it marked built.
+
+        A failed batch marks nothing, so `build` then retries each module alone and records its own log.
+        """
+        wanted = sorted(m for m in modules if m.startswith(BUILT_PREFIXES) and m not in self._built)
+        if not wanted:
+            return 0
+        proc = subprocess.run(
+            ["lake", "build", *wanted], cwd=self.fc_dir, capture_output=True, text=True, timeout=timeout
+        )
+        if proc.returncode != 0:
+            return 0
+        with self._lock:
+            self._built.update(dict.fromkeys(wanted, ""))
+        return len(wanted)
 
     def build(self, imports: tuple[str, ...], timeout: int = 1800) -> str:
         """Build the OMA / formal-conjectures modules among `imports`; "" on success, else the build log's tail."""

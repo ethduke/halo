@@ -13,6 +13,7 @@ the proofs `--heldout` lists; `--split train` reads every proof whose source-pro
 import argparse
 import json
 import random
+import time
 from pathlib import Path
 
 import check_pool
@@ -47,27 +48,8 @@ def load_theorem_names(session: lean_check.ReplSession, cache: Path) -> list[str
     return cache.read_text().split("\n")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--split", choices=("heldout", "train"), required=True)
-    parser.add_argument("--heldout", type=Path, required=True, help="held-out ids; train mode excludes their groups")
-    parser.add_argument("--oma", type=Path, required=True)
-    parser.add_argument("--fc", type=Path, required=True)
-    parser.add_argument("--repl", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--names-cache", type=Path, required=True, help="text file of Mathlib theorem names")
-    parser.add_argument("--max-code-lines", type=int, default=150)
-    parser.add_argument("--max-chars", type=int, default=8000)
-    parser.add_argument("--max-sources", type=int, default=600)
-    parser.add_argument("--per-type", type=int, default=3, help="mutants tried per source and mutation type")
-    parser.add_argument("--keep-per-type", type=int, default=2, help="failing mutants kept per source and type")
-    parser.add_argument("--source-timeout", type=float, default=120)
-    parser.add_argument("--mutant-timeout", type=float, default=60)
-    parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--memory-limit-mb", type=float, default=6000, help="cap on each REPL's phys_footprint")
-    parser.add_argument("--seed", type=int, default=20261202)
-    args = parser.parse_args()
-
+def select_sources(args: argparse.Namespace) -> list[tuple[str, oma_corpus.LeanFile]]:
+    """The run's source proofs as (group, file): held-out or training, size-capped, seeded shuffle, first N."""
     held = [json.loads(line) for line in args.heldout.open()]
     proofs = oma_corpus.load(args.oma, "proofs")
     if args.split == "heldout":
@@ -90,14 +72,64 @@ def main() -> None:
     rng = random.Random(args.seed)
     rng.shuffle(sources)
     sources = sources[: args.max_sources]
-    print(f"{len(sources)} source proofs", flush=True)
+    return sources
+
+
+def read_sources(path: Path) -> list[tuple[str, oma_corpus.LeanFile]]:
+    rows = [json.loads(line) for line in path.open()]
+    return [(row["group"], oma_corpus.LeanFile(row["problem_id"], "proofs", Path(), row["text"])) for row in rows]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--split", choices=("heldout", "train"), required=True)
+    parser.add_argument("--heldout", type=Path, required=True, help="held-out ids; train mode excludes their groups")
+    parser.add_argument("--oma", type=Path, required=True)
+    parser.add_argument("--fc", type=Path, required=True)
+    parser.add_argument("--repl", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--names-cache", type=Path, required=True, help="text file of Mathlib theorem names")
+    parser.add_argument("--max-code-lines", type=int, default=150)
+    parser.add_argument("--max-chars", type=int, default=8000)
+    parser.add_argument("--max-sources", type=int, default=600)
+    parser.add_argument("--per-type", type=int, default=3, help="mutants tried per source and mutation type")
+    parser.add_argument("--keep-per-type", type=int, default=2, help="failing mutants kept per source and type")
+    parser.add_argument("--source-timeout", type=float, default=120)
+    parser.add_argument("--mutant-timeout", type=float, default=60)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--memory-limit-mb", type=float, default=6000, help="cap on each REPL's phys_footprint")
+    parser.add_argument("--seed", type=int, default=20261202)
+    parser.add_argument("--export-sources", type=Path, help="write the selected sources as JSONL and stop")
+    parser.add_argument("--sources", type=Path, help="JSONL from --export-sources, read instead of selecting")
+    parser.add_argument("--shard", default="0/1", help="i/N: this run takes every N-th source from the i-th")
+    parser.add_argument(
+        "--prebuild", action="store_true", help="build every imported module first in one parallel lake build"
+    )
+    args = parser.parse_args()
+
+    sources = read_sources(args.sources) if args.sources else select_sources(args)
+    if args.export_sources:
+        args.export_sources.write_text(
+            "".join(json.dumps({"problem_id": f.problem_id, "group": g, "text": f.text}) + "\n" for g, f in sources)
+        )
+        print(f"{len(sources)} sources written to {args.export_sources}", flush=True)
+        return
+    index, count = map(int, args.shard.split("/"))
+    sources = sources[index::count]
+    print(f"{len(sources)} source proofs in shard {args.shard}", flush=True)
 
     done = set()
+
     if args.out.exists():
         done = {json.loads(line)["problem_id"] for line in args.out.open()}
     lean_check.reject_over_budget(args.workers, args.memory_limit_mb)
     workspace = lean_check.LeanWorkspace(args.fc, args.oma, args.repl, args.memory_limit_mb)
     workspace.stage()
+    if args.prebuild:
+        started = time.monotonic()
+        modules = {m for _, f in sources if f.problem_id not in done for m in lean_check.split_header(f.text)[0]}
+        built = workspace.prebuild(modules)
+        print(f"prebuilt {built} of {len(modules)} imported modules in {time.monotonic() - started:.0f} s", flush=True)
     names_session = lean_check.ReplSession(workspace)
     index = mutations.NameIndex(load_theorem_names(names_session, args.names_cache))
     names_session.close()
@@ -109,7 +141,15 @@ def main() -> None:
             base = session.check(source, theorem=lean_file.main_theorem, timeout=args.source_timeout)
             status = {"problem_id": lean_file.problem_id, "group": group, "kind": "source"}
             if not base.accepted:
-                rows.append({**status, "verdict": "source_fails", "fault": bool(base.fault or base.timed_out)})
+                rows.append(
+                    {
+                        **status,
+                        "verdict": "source_fails",
+                        "fault": base.fault[-2000:] or ("timeout" if base.timed_out else ""),
+                        "error": base.errors[0]["data"][:1000] if base.errors else "",
+                        "axioms": sorted(base.axioms) if base.axioms is not None else None,
+                    }
+                )
                 continue
             rows.append(
                 {
@@ -133,6 +173,8 @@ def main() -> None:
                             **status,
                             "kind": "mutant",
                             "error_type": mutant["error_type"],
+                            "correct_name": mutant["correct_name"],
+                            "incorrect_name": mutant["incorrect_name"],
                             "verdict": "timeout" if result.timed_out else "compiles" if not result.fault else "fault",
                         }
                     )

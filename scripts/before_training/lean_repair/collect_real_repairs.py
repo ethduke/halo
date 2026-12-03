@@ -34,9 +34,21 @@ def fetch_pr_files(oma_dir: Path, wanted: dict[int, str]) -> dict[int, str]:
     numbers = sorted(wanted)
     for i in range(0, len(numbers), FETCH_CHUNK):
         refspecs = [f"+refs/pull/{n}/head:refs/oma-pr/{n}" for n in numbers[i : i + FETCH_CHUNK]]
-        git(oma_dir, "fetch", "-q", "--no-tags", "origin", *refspecs)
+        try:
+            git(oma_dir, "fetch", "-q", "--no-tags", "origin", *refspecs)
+        except subprocess.CalledProcessError:
+            # one ref GitHub no longer serves fails the whole fetch; the others are fetched alone
+            for refspec in refspecs:
+                subprocess.run(["git", "fetch", "-q", "--no-tags", "origin", refspec], cwd=oma_dir, check=False)
     oids = {}
     for n in numbers:
+        if (
+            subprocess.run(
+                ["git", "rev-parse", "-q", "--verify", f"refs/oma-pr/{n}"], cwd=oma_dir, capture_output=True
+            ).returncode
+            != 0
+        ):
+            continue
         # ls-tree reads only trees, which a blobless clone holds, so no blob is fetched one at a time here
         entry = git(oma_dir, "ls-tree", f"refs/oma-pr/{n}", wanted[n]).split()
         if len(entry) == 4 and entry[1] == "blob":

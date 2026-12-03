@@ -54,8 +54,8 @@ def search_slice(start: datetime.datetime, end: datetime.datetime) -> list[dict]
         page += 1
 
 
-def first_proof_adds(oma_dir: Path) -> dict[str, tuple[int, str]]:
-    """`{problem id: (PR, commit date)}` for the commit on main that first added each proof file."""
+def first_proof_adds(oma_dir: Path) -> dict[str, tuple[int, str, str]]:
+    """`{problem id: (PR, commit date, merge commit)}` for the merge on main that first added each proof file."""
     log = subprocess.run(
         [
             "git",
@@ -65,7 +65,7 @@ def first_proof_adds(oma_dir: Path) -> dict[str, tuple[int, str]]:
             "--reverse",
             "--diff-filter=A",
             "--name-only",
-            "--format=@%s%x09%cI",
+            "--format=@%s%x09%cI%x09%H",
             "main",
             "--",
             "proofs/",
@@ -75,15 +75,15 @@ def first_proof_adds(oma_dir: Path) -> dict[str, tuple[int, str]]:
         text=True,
         check=True,
     ).stdout
-    adds: dict[str, tuple[int, str]] = {}
-    pr, date = None, ""
+    adds: dict[str, tuple[int, str, str]] = {}
+    pr, date, sha = None, "", ""
     for line in log.splitlines():
         if line.startswith("@"):
-            subject, date = line[1:].rsplit("\t", 1)
+            subject, date, sha = line[1:].rsplit("\t", 2)
             match = PR_SUFFIX.search(subject)
             pr = int(match.group(1)) if match else None
         elif (path := PROOF_PATH.match(line)) and pr is not None:
-            adds.setdefault(path.group(1), (pr, date))
+            adds.setdefault(path.group(1), (pr, date, sha))
     return adds
 
 
@@ -172,7 +172,7 @@ def main() -> None:
         )
         for problem_id, items in sorted(rejected.items()):
             items.sort(key=lambda item: item["created_at"])
-            accepted, merged = adds[problem_id]
+            accepted, merged, _ = adds[problem_id]
             author, created = meta[accepted]
             writer.writerow(
                 [
