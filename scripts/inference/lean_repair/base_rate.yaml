@@ -11,6 +11,8 @@ sample_size: 200          # one row per source theorem
 # One entry per model: the Hub id and the Modal function that serves it; for vLLM, extra `vllm serve` arguments
 # and extra request fields; for transformers, the rows per batch and the seconds of generation
 # after which no new batch starts.
+# For a hosted API (`server: api`), the OpenAI-compatible base URL and the Modal secret
+# that holds its key as INFERENCE_API_KEY.
 models:
   gpt-oss-20b:
     model: openai/gpt-oss-20b
@@ -31,3 +33,11 @@ models:
     server: transformers
     batch_size: 32
     generate_budget_seconds: 6000
+  # Hugging Face's router; the suffix after the colon names the provider that answers.
+  inkling2-mini-hf:
+    model: thinkingmachines/Inkling-2-Mini:deepinfra
+    server: api
+    base_url: https://router.huggingface.co/v1
+    api_secret: inference-api
+    concurrency: 16         # the provider rate-limits 64 parallel requests
+    request: {}

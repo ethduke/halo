@@ -1,5 +1,6 @@
 """Modal jobs for the Lean proof-repair base rate: a smoke test of the Halo image and batched chat generation,
-from Halo's vLLM server images or, for a model no engine serves, `model.generate` in the Halo image; one GPU each.
+from Halo's vLLM server images or, for a model no engine serves, `model.generate` in the Halo image (one GPU each),
+or from a hosted OpenAI-compatible API whose key is the Modal secret a model's `api_secret` names.
 Run from a machine with the Modal client signed in.
 
     modal run scripts/inference/lean_repair/modal_generate.py::smoke
@@ -8,6 +9,7 @@ Run from a machine with the Modal client signed in.
 """
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -27,6 +29,8 @@ CHAT_TEMPLATE = "/jinja-templates/gpt-oss/gpt-oss-harmony.jinja"
 REPO_ROOT = Path(__file__).resolve().parents[3] if modal.is_local() else Path("/")
 VOLUME_ROOT = "/mnt/halo"
 PORT = 8000
+API_KEY_VARIABLE = "INFERENCE_API_KEY"  # the key a hosted API's Modal secret holds
+API_ATTEMPTS = 5
 ANSWER_MARKER = "<|content_text|>"  # Inkling 2 opens its answer with it, after the thinking message
 _SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
 
@@ -51,6 +55,7 @@ def _server_image(tag: str) -> modal.Image:
 
 vllm_image = _server_image(VLLM_IMAGE)
 vllm_inkling2_image = _server_image(VLLM_INKLING2_IMAGE)
+api_image = modal.Image.debian_slim(python_version="3.12").pip_install("pyyaml")
 
 
 with halo_image.imports():
@@ -91,7 +96,7 @@ def _wait_for_server(server: subprocess.Popen, timeout: float) -> None:
     raise RuntimeError(f"vllm serve was not healthy within {timeout:g} s")
 
 
-def _complete(index: int, request: dict, config: dict) -> dict:
+def _complete(index: int, request: dict, config: dict, base_url: str, api_key: str = "") -> dict:
     body = {
         "model": config["model"],
         "messages": request["messages"],
@@ -101,17 +106,23 @@ def _complete(index: int, request: dict, config: dict) -> dict:
         "seed": config["seed"] + index,
         **config["request"],
     }
-    call = urllib.request.Request(
-        f"http://localhost:{PORT}/v1/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        reply = json.loads(urllib.request.urlopen(call, timeout=3600).read())
-    except urllib.error.HTTPError as exc:
-        return {"id": request["id"], "error": f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:2000]}"}
-    except (urllib.error.URLError, OSError) as exc:
-        return {"id": request["id"], "error": f"{type(exc).__name__}: {exc}"}
+    headers = {"Content-Type": "application/json", "User-Agent": "lean-repair-base-rate"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    call = urllib.request.Request(f"{base_url}/chat/completions", data=json.dumps(body).encode(), headers=headers)
+    for attempt in range(API_ATTEMPTS):
+        try:
+            reply = json.loads(urllib.request.urlopen(call, timeout=3600).read())
+            break
+        except urllib.error.HTTPError as exc:
+            error = f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:2000]}"
+            if exc.code != 429 and exc.code < 500:
+                return {"id": request["id"], "error": error}
+        except (urllib.error.URLError, OSError) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        time.sleep(15 * (attempt + 1))
+    else:
+        return {"id": request["id"], "error": error}
     choice = reply["choices"][0]
     message = choice["message"]
     return {
@@ -125,9 +136,9 @@ def _complete(index: int, request: dict, config: dict) -> dict:
     }
 
 
-def _complete_all(requests: list[dict], config: dict) -> list[dict]:
+def _complete_all(requests: list[dict], config: dict, base_url: str, api_key: str = "") -> list[dict]:
     with ThreadPoolExecutor(max_workers=config["concurrency"]) as pool:
-        return list(pool.map(lambda pair: _complete(*pair, config), enumerate(requests)))
+        return list(pool.map(lambda pair: _complete(*pair, config, base_url, api_key), enumerate(requests)))
 
 
 def _serve_and_complete(requests: list[dict], config: dict) -> dict:
@@ -150,7 +161,7 @@ def _serve_and_complete(requests: list[dict], config: dict) -> dict:
     try:
         _wait_for_server(server, timeout=1800)
         ready = time.monotonic()
-        rows = _complete_all(requests, config)
+        rows = _complete_all(requests, config, f"http://localhost:{PORT}/v1")
         info = urllib.request.urlopen(f"http://localhost:{PORT}/server_info", timeout=30).read().decode()
     except Exception:
         log.flush()
@@ -236,6 +247,20 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
     }
 
 
+@app.function(image=api_image, timeout=3 * 3600, retries=0)
+def generate_api(requests: list[dict], config: dict) -> dict:
+    """Answer every request once from the hosted API at `config["base_url"]`."""
+    started = time.monotonic()
+    rows = _complete_all(requests, config, config["base_url"], os.environ[API_KEY_VARIABLE])
+    return {
+        "rows": rows,
+        "load_seconds": 0.0,
+        "generate_seconds": round(time.monotonic() - started, 1),
+        "gpu": "none",
+        "server_info": f"hosted API {config['base_url']}",
+    }
+
+
 SERVERS = {"vllm": generate_vllm, "vllm_inkling2": generate_vllm_inkling2, "transformers": generate_transformers}
 
 
@@ -259,10 +284,14 @@ def generate(requests: str, output: str, config: str, model_key: str, ledger: st
     settings.update(settings.pop("models")[model_key])
     rows = [json.loads(line) for line in Path(requests).read_text().splitlines() if line.strip()]
     start = time.monotonic()
-    result = SERVERS[settings["server"]].remote(rows[:limit] if limit else rows, settings)
+    rows = rows[:limit] if limit else rows
+    if settings["server"] == "api":
+        result = generate_api.with_options(secrets=[modal.Secret.from_name(settings["api_secret"])]).remote(rows, settings)
+    else:
+        result = SERVERS[settings["server"]].remote(rows, settings)
     wall = time.monotonic() - start
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     Path(output).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in result.pop("rows")))
     print(json.dumps({**result, "wall_seconds": round(wall, 1)}, indent=1))
-    if ledger:
+    if ledger and settings["server"] != "api":
         _record_gpu_seconds(Path(ledger), f"generate:{model_key}:{Path(output).name}", wall)
