@@ -10,4 +10,11 @@ attended_tokens_per_step: 129550  # 518,200 over four steps
 peak_gpu_memory_mib: 90873        # nvidia-smi memory.used sampled every 5 s
 loss: [1.012, 0.9949, 1.008, 1.029]    # at warm-up learning rates
 saved: checkpoint-4 with the PEFT adapter (adapter_model.safetensors)
-not_checked: loading the adapter for generation
+# The saved adapter under modal_generate.py's transformers path (--adapter, --limit 4, --max-tokens 1024), one B200:
+adapter_generation:
+  loaded: true                    # Halo's apply_adapter, which raises unless every saved tensor lands on the model
+  items: 4                        # all four cut at the 1,024-token limit while still reasoning, so nothing was graded
+  load_seconds: 433.4
+  generate_seconds: 289.6
+  wall_seconds: 752.8
+  gpu_memory_used_mib: 53577

@@ -62,6 +62,8 @@ api_image = modal.Image.debian_slim(python_version="3.12").pip_install("pyyaml")
 with halo_image.imports():
     import torch
     import transformers
+
+    from halo.checkpoint.tools.adapter_merge import apply_adapter
     from halo.model_loading.parallel.frozen_models import load_frozen_auxiliary_model
 
 
@@ -198,12 +200,17 @@ def generate_vllm_inkling2(requests: list[dict], config: dict) -> dict:
 def generate_transformers(requests: list[dict], config: dict) -> dict:
     """Answer requests with `model.generate` in the Halo image, for a model no engine serves: left-padded batches,
     one seed per batch, and no new batch once `generate_budget_seconds` have passed, so fewer rows may come back.
-    `content` is the text after the last answer marker and `reasoning` everything before it."""
+    `config["adapter"]`, a saved PEFT adapter directory on the volume, is loaded onto the model, and the load raises
+    unless every saved tensor lands. `content` is the text after the last answer marker and `reasoning` everything
+    before it."""
     started = time.monotonic()
     tokenizer = transformers.AutoTokenizer.from_pretrained(config["model"])
     model = load_frozen_auxiliary_model(
         config["model"], dtype=torch.bfloat16, trust_remote_code=False, reset_sinks=False, download_tag=None
     )
+    adapter = config.get("adapter")
+    if adapter:
+        model = apply_adapter(adapter, model, adapter_processor=None, base_processor=None, log=print)
     model.to("cuda").eval()
     tokenizer.padding_side = "left"
     if tokenizer.pad_token_id is None:
@@ -215,7 +222,11 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
             break
         batch = requests[first : first + config["batch_size"]]
         inputs = tokenizer.apply_chat_template(
-            [r["messages"] for r in batch], add_generation_prompt=True, padding=True, return_dict=True, return_tensors="pt"
+            [r["messages"] for r in batch],
+            add_generation_prompt=True,
+            padding=True,
+            return_dict=True,
+            return_tensors="pt",
         ).to("cuda")
         torch.manual_seed(config["seed"] + first)
         with torch.no_grad():
@@ -226,7 +237,9 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
                 temperature=config["temperature"],
                 top_p=config["top_p"],
             )
-        for request, prompt_mask, row in zip(batch, inputs["attention_mask"], output[:, inputs["input_ids"].shape[-1] :]):
+        for request, prompt_mask, row in zip(
+            batch, inputs["attention_mask"], output[:, inputs["input_ids"].shape[-1] :], strict=True
+        ):
             new_tokens = row[row != tokenizer.pad_token_id]
             text = tokenizer.decode(new_tokens, skip_special_tokens=False)
             thinking, marker, answer = text.rpartition(ANSWER_MARKER)
@@ -247,7 +260,8 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
         "load_seconds": round(ready - started, 1),
         "generate_seconds": round(time.monotonic() - ready, 1),
         "gpu": _shell("nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader"),
-        "server_info": f"transformers {transformers.__version__}, model.generate, batch size {config['batch_size']}",
+        "server_info": f"transformers {transformers.__version__}, model.generate, batch size {config['batch_size']}"
+        + (f", adapter {adapter}" if adapter else ""),
     }
 
 
@@ -266,7 +280,7 @@ def generate_api(requests: list[dict], config: dict) -> dict:
         time.sleep(60)
         with ThreadPoolExecutor(max_workers=config["concurrency"]) as pool:
             again = pool.map(lambda i: _complete(i, requests[i], config, config["base_url"], api_key), refused)
-            for i, row in zip(refused, again):
+            for i, row in zip(refused, again, strict=True):
                 rows[i] = row
     else:
         if any("error" in row for row in rows):
@@ -298,14 +312,29 @@ def smoke(ledger: str = "") -> None:
 
 
 @app.local_entrypoint()
-def generate(requests: str, output: str, config: str, model_key: str, ledger: str = "", limit: int = 0) -> None:
+def generate(
+    requests: str,
+    output: str,
+    config: str,
+    model_key: str,
+    ledger: str = "",
+    limit: int = 0,
+    adapter: str = "",
+    max_tokens: int = 0,
+) -> None:
     settings = yaml.safe_load(Path(config).read_text())
     settings.update(settings.pop("models")[model_key])
+    if adapter:
+        settings["adapter"] = adapter
+    if max_tokens:
+        settings["max_tokens"] = max_tokens
     rows = [json.loads(line) for line in Path(requests).read_text().splitlines() if line.strip()]
     start = time.monotonic()
     rows = rows[:limit] if limit else rows
     if settings["server"] == "api":
-        result = generate_api.with_options(secrets=[modal.Secret.from_name(settings["api_secret"])]).remote(rows, settings)
+        result = generate_api.with_options(secrets=[modal.Secret.from_name(settings["api_secret"])]).remote(
+            rows, settings
+        )
     else:
         result = SERVERS[settings["server"]].remote(rows, settings)
     wall = time.monotonic() - start
