@@ -31,6 +31,7 @@ VOLUME_ROOT = "/mnt/halo"
 PORT = 8000
 API_KEY_VARIABLE = "INFERENCE_API_KEY"  # the key a hosted API's Modal secret holds
 API_ATTEMPTS = 5
+API_PASSES = 6
 ANSWER_MARKER = "<|content_text|>"  # Inkling 2 opens its answer with it, after the thinking message
 _SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
 
@@ -112,13 +113,16 @@ def _complete(index: int, request: dict, config: dict, base_url: str, api_key: s
     call = urllib.request.Request(f"{base_url}/chat/completions", data=json.dumps(body).encode(), headers=headers)
     for attempt in range(API_ATTEMPTS):
         try:
-            reply = json.loads(urllib.request.urlopen(call, timeout=3600).read())
-            break
+            raw = urllib.request.urlopen(call, timeout=3600).read()
+            reply = json.loads(raw)
+            if "choices" in reply:
+                break
+            error = f"no choices in the reply: {raw[:2000].decode(errors='replace')}"
         except urllib.error.HTTPError as exc:
             error = f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:2000]}"
             if exc.code != 429 and exc.code < 500:
                 return {"id": request["id"], "error": error}
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:  # a router can cut a long reply short
             error = f"{type(exc).__name__}: {exc}"
         time.sleep(15 * (attempt + 1))
     else:
@@ -249,9 +253,24 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
 
 @app.function(image=api_image, timeout=3 * 3600, retries=0)
 def generate_api(requests: list[dict], config: dict) -> dict:
-    """Answer every request once from the hosted API at `config["base_url"]`."""
+    """Answer every request once from the hosted API at `config["base_url"]`; a request the API refused is sent
+    again with its own seed in up to API_PASSES later passes, and one still refused then raises."""
     started = time.monotonic()
-    rows = _complete_all(requests, config, config["base_url"], os.environ[API_KEY_VARIABLE])
+    api_key = os.environ[API_KEY_VARIABLE]
+    rows = _complete_all(requests, config, config["base_url"], api_key)
+    for _ in range(API_PASSES):
+        refused = [i for i, row in enumerate(rows) if "error" in row]
+        if not refused:
+            break
+        print(f"{len(refused)} requests refused, first: {rows[refused[0]]['error'][:300]}", flush=True)
+        time.sleep(60)
+        with ThreadPoolExecutor(max_workers=config["concurrency"]) as pool:
+            again = pool.map(lambda i: _complete(i, requests[i], config, config["base_url"], api_key), refused)
+            for i, row in zip(refused, again):
+                rows[i] = row
+    else:
+        if any("error" in row for row in rows):
+            raise RuntimeError(f"the API still refuses requests after {API_PASSES} more passes")
     return {
         "rows": rows,
         "load_seconds": 0.0,
