@@ -1,0 +1,11 @@
+# Four optimizer steps of Halo's one-GPU LoRA recipe for Inkling-2-Mini on its stock chat data (modal_sft.py):
+# does the recipe load, train and save on Modal, and at what memory and speed.
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overrides:
+  dataset:
+    - HuggingFaceH4/ultrachat_200k@train_sft[:2000]
+  max_steps: 4
+  eval_strategy: "no"
+  save_strategy: steps
+  save_steps: 4
+  save_only_model: true
