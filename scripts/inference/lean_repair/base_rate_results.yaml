@@ -61,4 +61,4 @@ models:
     failures_round_1: {does_not_compile: 29, malformed_output: 104}
     cut_at_max_tokens_per_round: [104]    # 61 of the 90 answers that finished pass
     completion_tokens_per_item: {round_1_mean: 12519.7}
-    # 57 requests were rate-limited and sent again with other seeds; on the 32 items of inkling2-mini it passes 13.
+    # 43 requests were rate-limited and sent again with other seeds; on the 32 items of inkling2-mini it passes 13.
