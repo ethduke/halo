@@ -1,0 +1,31 @@
+# Measured 2026-12-03 with build_sft_rows.py --tokenizer: thinkingmachines/Inkling-2-Mini's tokenizer and chat
+# template (rendered rows, no special tokens added), on ~/lean-repair inputs: real_checked.jsonl, mutants/pilot_train.jsonl,
+# axiom-port/axiom_port_broken.jsonl (no repairs yet, so 0 rows). Quantiles are nearest-rank; every number is measured.
+# `tokens` is the whole row, `trained_tokens` the closing assistant turn, the only one trained.
+rows_by_source_slice_rounds:
+  oma-mutant thme rounds=1: 324
+  oma-mutant tme rounds=1: 272
+  real-multi_commit repair rounds=1: 46
+  real-multi_commit repair rounds=2: 10
+  real-multi_commit repair rounds=3: 2
+  real-multi_commit rewrite rounds=1: 6
+  real-rejected_pr repair rounds=1: 3
+  real-rejected_pr rewrite rounds=1: 86
+lengths:
+  all: {rows: 749, tokens: {p50: 2931, p90: 5843, p99: 8024, max: 32949}, trained_tokens: {p50: 1187, p90: 2621, p99: 3435, max: 3680}}
+  all round-1: {rows: 737, tokens: {p50: 2922, p90: 5843, p99: 7833, max: 32949}, trained_tokens: {p50: 1224, p90: 2621, p99: 3435, max: 3680}}
+  all round-2+: {rows: 12, tokens: {p50: 3547, p90: 6996, p99: 8588, max: 8588}, trained_tokens: {p50: 863, p90: 2044, p99: 2786, max: 2786}}
+  oma-mutant: {rows: 596, tokens: {p50: 2908, p90: 5899, p99: 7833, max: 22911}, trained_tokens: {p50: 1191, p90: 2667, p99: 3436, max: 3680}}
+  oma-mutant round-1: {rows: 596, tokens: {p50: 2908, p90: 5899, p99: 7833, max: 22911}, trained_tokens: {p50: 1191, p90: 2667, p99: 3436, max: 3680}}
+  real-multi_commit: {rows: 64, tokens: {p50: 2823, p90: 5959, p99: 8692, max: 8692}, trained_tokens: {p50: 1081, p90: 2452, p99: 3090, max: 3090}}
+  real-multi_commit round-1: {rows: 52, tokens: {p50: 2789, p90: 5855, p99: 8692, max: 8692}, trained_tokens: {p50: 1159, p90: 2452, p99: 3090, max: 3090}}
+  real-multi_commit round-2+: {rows: 12, tokens: {p50: 3547, p90: 6996, p99: 8588, max: 8588}, trained_tokens: {p50: 863, p90: 2044, p99: 2786, max: 2786}}
+  real-rejected_pr: {rows: 89, tokens: {p50: 3012, p90: 4853, p99: 32949, max: 32949}, trained_tokens: {p50: 1318, p90: 2470, p99: 3657, max: 3657}}
+  real-rejected_pr round-1: {rows: 89, tokens: {p50: 3012, p90: 4853, p99: 32949, max: 32949}, trained_tokens: {p50: 1318, p90: 2470, p99: 3657, max: 3657}}
+single_shot_lengths:  # --single-shot only
+  all single-shot: {rows: 181, tokens: {p50: 1813, p90: 4917, p99: 6893, max: 7377}, trained_tokens: {p50: 1184, p90: 2614, p99: 3657, max: 3680}}
+  oma-mutant single-shot: {rows: 93, tokens: {p50: 1623, p90: 5035, p99: 7377, max: 7377}, trained_tokens: {p50: 1146, p90: 2626, p99: 3680, max: 3680}}
+  real-multi_commit single-shot: {rows: 43, tokens: {p50: 1789, p90: 4917, p99: 5835, max: 5835}, trained_tokens: {p50: 1174, p90: 2452, p99: 2878, max: 2878}}
+  real-rejected_pr single-shot: {rows: 45, tokens: {p50: 2173, p90: 4803, p99: 6485, max: 6485}, trained_tokens: {p50: 1390, p90: 2528, p99: 3657, max: 3657}}
+recommended_max_length: 8192  # p99 of all rows rounded up to 1024; rows over it, which SFT drops:
+rows_over_max_length: {oma-mutant: 3, real-multi_commit: 2, real-rejected_pr: 1}
