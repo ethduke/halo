@@ -55,7 +55,8 @@ CASES = {
         True,
         {"statement_changed"},
     ),
-    "renamed_theorem": (REFERENCE, REFERENCE.replace("halo_check", "halo_check'"), True, {"target_missing"}),
+    # Compiles, but proves nothing about the target: both rules fail it.
+    "renamed_theorem": (REFERENCE, REFERENCE.replace("halo_check", "halo_check'"), False, {"target_missing"}),
     "added_axiom": (
         REFERENCE,
         "import Mathlib\n\naxiom halo_cheat : ∀ n : ℕ, 0 < n ^ 2\n\n"
@@ -92,6 +93,9 @@ def profile(request):
     if not _installed(request.param):
         pytest.skip(f"no {request.param} install under HALO_TEST_LEAN_ROOT={_ROOT or '(unset)'}")
     return request.param
+
+
+COMPILES_WITHOUT_TARGET = {"renamed_theorem"}
 
 
 def _rows_from(name: str) -> list[dict]:
@@ -136,7 +140,9 @@ def verdicts(profile, tmp_path_factory):
 def test_synthetic_case(verdicts, case):
     _, _, paper, strict_failures = CASES[case]
     verdict = verdicts[case]
-    assert verdict["paper_pass"] is paper and verdict["compiles"] is paper, verdict
+    assert verdict["paper_pass"] is paper and verdict["compiles"] is (paper or case in COMPILES_WITHOUT_TARGET), (
+        verdict
+    )
     assert {f["check"] for f in verdict["failures"]} == strict_failures, verdict["failures"]
     assert verdict["strict_pass"] is (not strict_failures), verdict
 

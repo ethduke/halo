@@ -164,7 +164,7 @@ def check_candidate(
     errors = [m for m in messages if m["severity"] == "error"]
     if errors:
         failures.append({"check": "lean_error", "detail": errors[0]["data"][:500]})
-    paper_pass = result.status == "ok" and not errors
+    compiles = result.status == "ok" and not errors
 
     probe = Probe("not_run", None, None)
     if result.status == "ok":
@@ -173,14 +173,16 @@ def check_candidate(
         m["severity"] == "warning" and _SORRY_WARNING.search(m["data"]) for m in messages
     )
     # An error leaves Lean's own recovery `sorry` behind; only a file that compiles is charged with one.
-    if paper_pass and (sorries or (probe.axioms and "sorryAx" in probe.axioms)):
+    if compiles and (sorries or (probe.axioms and "sorryAx" in probe.axioms)):
         failures.append({"check": "sorry", "detail": "the proof uses sorry or admit"})
     if probe.axioms is not None:
         extra = sorted(set(probe.axioms) - ALLOWED_AXIOMS - {"sorryAx"})
         if extra:
             failures.append({"check": "axioms", "detail": ", ".join(extra)})
-    elif paper_pass:
+    elif compiles:
         failures.append({"check": "target_missing", "detail": probe.detail})
+    # A file that compiles but never declares the target (a draft cut before it) proves nothing.
+    paper_pass = compiles and probe.axioms is not None
 
     reference_probe, reference_seconds = _reference_probe(session, reference, target, limits, cache)
     if reference_probe.status != "ok":
@@ -192,7 +194,7 @@ def check_candidate(
     failures += _text_failures(candidate, reference, target)
     failures = list({(f["check"], f["detail"]): f for f in failures}.values())
     return {
-        "compiles": paper_pass,
+        "compiles": compiles,
         "paper_pass": paper_pass,
         "strict_pass": paper_pass and not failures,
         "failures": failures,
