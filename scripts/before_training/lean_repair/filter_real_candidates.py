@@ -27,7 +27,7 @@ import oma_corpus
 
 REPO = "lefttosolve2/open-math-agents"
 REJECTED_LINE = re.compile(r"^\S+ rejected - (.+)$", re.M)
-RATE_FLOOR = 50
+CHECK_WORKFLOW = "check-proof.yml"
 # A lint reason names its rule; these rules judge the proof's content, the others the PR's state.
 CONTENT_LINT = re.compile(
     r"set_option|irreducible|theorem|axiom|sorry|native_decide|admit|opaque|implemented_by", re.I
@@ -52,18 +52,22 @@ def gh_api(*args: str) -> str | None:
 
 
 def read_verdict(sha: str) -> dict:
-    """The `check` run on `sha`: its conclusion and, from its job log, the `rejected - <reason>` text."""
-    body = gh_api(f"repos/{REPO}/commits/{sha}/check-runs?check_name=check&per_page=10")
-    runs = json.loads(body)["check_runs"] if body else []
+    """The `check` job of the check-proof workflow run on `sha`: its conclusion and, from its log, the
+    `rejected - <reason>` text. Read through the Actions API: the check-runs endpoint mostly returns 502 here."""
+    body = gh_api(f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=20")
+    runs = [r for r in json.loads(body)["workflow_runs"] if r["path"].endswith(CHECK_WORKFLOW)] if body else []
     if not runs:
         return {"conclusion": None, "reason": None}
-    run = max(runs, key=lambda r: r["started_at"] or "")
+    run = max(runs, key=lambda r: r["run_started_at"] or "")
+    jobs = json.loads(gh_api(f"repos/{REPO}/actions/runs/{run['id']}/jobs") or '{"jobs": []}')["jobs"]
+    job = next((j for j in jobs if j["name"] == "check"), None)
+    conclusion = (job or run)["conclusion"]
     reason = None
-    if run["conclusion"] == "failure":
-        log = gh_api(f"repos/{REPO}/actions/jobs/{run['id']}/logs") or ""
+    if job is not None and conclusion == "failure":
+        log = gh_api(f"repos/{REPO}/actions/jobs/{job['id']}/logs") or ""
         found = REJECTED_LINE.findall(log)
         reason = found[-1].strip() if found else None
-    return {"conclusion": run["conclusion"], "reason": reason}
+    return {"conclusion": conclusion, "reason": reason}
 
 
 def classify(verdict: dict) -> str:

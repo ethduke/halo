@@ -56,6 +56,13 @@ TACTIC_CLASSES = (
     ("gcongr", "positivity", "bound"),
     ("exfalso", "by_contra", "push_neg"),
 )
+# Swaps whose mutant still compiled in at least 70% of 10 or more tries on 200 training proofs: they rarely break.
+DROPPED_SWAPS = frozenset(
+    {
+        ("intro", "intros"), ("intro", "rintro"), ("rw", "erw"), ("rw", "simp only"), ("exact", "apply"),
+        ("exact", "refine"), ("simp", "simp_all"), ("simp", "norm_num"), ("simp", "simpa"),
+    }
+)  # fmt: skip
 TACTIC_HEAD = re.compile(r"^(simp only|[A-Za-z_][\w']*)")
 
 
@@ -157,7 +164,9 @@ def tactic_substitutions(source: str, tactics: list[dict], rng: random.Random, l
             continue
         for tactic_class in TACTIC_CLASSES:
             if head.group() in tactic_class:
-                sites.append((start, head.group(), [t for t in tactic_class if t != head.group()]))
+                others = [t for t in tactic_class if t != head.group() and (head.group(), t) not in DROPPED_SWAPS]
+                if others:
+                    sites.append((start, head.group(), others))
                 break
     unique = list({start: (start, head, others) for start, head, others in sites}.values())
     rng.shuffle(unique)
