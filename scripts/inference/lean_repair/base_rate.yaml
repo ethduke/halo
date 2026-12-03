@@ -41,3 +41,11 @@ models:
     api_secret: inference-api
     concurrency: 16         # the provider rate-limits 64 parallel requests
     request: {}
+  # The same route at the chat template's "low" thinking effort (0.2; the default is "high", 0.9).
+  inkling2-mini-hf-low:
+    model: thinkingmachines/Inkling-2-Mini:deepinfra
+    server: api
+    base_url: https://router.huggingface.co/v1
+    api_secret: inference-api
+    concurrency: 16
+    request: {reasoning_effort: low}
