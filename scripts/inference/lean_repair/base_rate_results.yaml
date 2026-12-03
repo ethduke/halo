@@ -1,0 +1,52 @@
+# Measured base rates of untuned models on Lean proof repair (run_base_rate.sh with base_rate.yaml), 2026-12-02.
+# Provisional: the items are a sample of APRIL's test split on Lean 4.22.0-rc4, not the Lean 4.33.1 held-out set.
+items:
+  dataset: uw-math-ai/APRIL (test split)
+  lean: v4.22.0-rc4
+  count: 194              # one row per source theorem, sample seed 20261202, rows whose gold proof passes the checker
+sampling: {seeds: 1, seed: 20261202, temperature: 0.6, top_p: 0.95, max_tokens: 16384}
+# strict: the kernel accepts the proof, only standard axioms, no sorry, statement unchanged.
+# paper_rule: the proof compiles with no error and no sorry.
+# within_N: items passed in at most N rounds, each round after the first given the compiler's feedback.
+# wilson95: Wilson 95% interval of the pass rate, in percent.
+models:
+  gpt-oss-20b:
+    model: openai/gpt-oss-20b
+    request: {reasoning_effort: medium}
+    items: 194
+    rounds: 3
+    strict:
+      within_1: {passed: 25, wilson95: [8.9, 18.3]}
+      within_2: {passed: 47, wilson95: [18.7, 30.7]}
+      within_3: {passed: 61, wilson95: [25.3, 38.3]}
+    paper_rule:
+      within_1: {passed: 27}
+      within_2: {passed: 52}
+      within_3: {passed: 67}
+    failures_round_1: {does_not_compile: 128, malformed_output: 39, statement_changed: 2}
+    failures_final: {does_not_compile: 94, malformed_output: 36, statement_changed: 3}
+    cut_at_max_tokens_per_round: [37, 33, 32]
+    requests_per_round: [194, 169, 147]
+    completion_tokens_per_item: {round_1_mean: 7222.0, all_rounds_mean: 20764.6}
+  qwen3-4b:
+    model: Qwen/Qwen3-4B-Instruct-2507
+    items: 194
+    rounds: 1
+    strict:
+      within_1: {passed: 7, wilson95: [1.8, 7.3]}
+    paper_rule:
+      within_1: {passed: 7}
+    failures_round_1: {does_not_compile: 163, malformed_output: 24}
+    cut_at_max_tokens_per_round: [24]
+    completion_tokens_per_item: {round_1_mean: 2562.7}
+  inkling2-mini:
+    model: thinkingmachines/Inkling-2-Mini
+    items: 32               # the first 32 of the 194; gpt-oss-20b passes 7 of these in round 1 and qwen3-4b 0
+    rounds: 1
+    strict:
+      within_1: {passed: 11, wilson95: [20.4, 51.7]}
+    paper_rule:
+      within_1: {passed: 11}
+    failures_round_1: {does_not_compile: 2, malformed_output: 19}
+    cut_at_max_tokens_per_round: [19]
+    completion_tokens_per_item: {round_1_mean: 12657.9}
