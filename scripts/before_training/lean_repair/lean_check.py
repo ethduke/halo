@@ -8,7 +8,7 @@ with `allTactics`, which pairs an error with the goal state of the tactic it sit
 the first import maps Mathlib's `.olean` files shared, every further header copies them into private memory (6-8 GB
 for `import Mathlib`), so a new header starts a new process. A watcher kills a REPL whose private memory passes its
 cap: macOS `phys_footprint` (`ps` RSS leaves out compressed pages), Linux anonymous RSS plus swap (mapped `.olean`
-files are shared and not counted).
+files are shared and not counted), or all of RSS where the kernel does not split it (gVisor).
 """
 
 import ctypes
@@ -70,7 +70,9 @@ def get_footprint_mb(pid: int) -> float:
         for k, _, v in (line.partition(":") for line in status.splitlines())
         if v.strip().endswith("kB")
     }
-    return (fields.get("RssAnon", 0) + fields.get("VmSwap", 0)) / 1024
+    # gVisor (Modal's sandbox) does not split RSS, so all of it counts there, mapped `.olean` files included
+    rss = fields.get("RssAnon", fields.get("VmRSS", 0))
+    return (rss + fields.get("VmSwap", 0)) / 1024
 
 
 def resolve_memory_mb() -> float:

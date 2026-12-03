@@ -10,6 +10,7 @@ minute, so a stopped shard resumes from the rows it wrote.
         --job train --sources train_sources.jsonl --shards 8 [--only 0] [--download out_dir]
 """
 
+import io
 import os
 import subprocess
 import threading
@@ -105,9 +106,12 @@ def main(
     download: str = "",
     extra: str = "",
 ) -> None:
+    # The image's statements and reductions come from this checkout; every job records which commit they are.
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=oma_local, capture_output=True, text=True, check=True)
     with volume.batch_upload(force=True) as batch:
         batch.put_file(sources, f"/{job}/sources.jsonl")
         batch.put_file(heldout, f"/{job}/heldout_ids.jsonl")
+        batch.put_file(io.BytesIO(commit.stdout.encode()), f"/{job}/oma_commit.txt")
     indices = [only] if only >= 0 else list(range(shards))
     args = [(job, i, shards, extra.split()) for i in indices]
     for tail in run_shard.starmap(args):
