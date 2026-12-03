@@ -7,8 +7,11 @@ What the elaborated environment decides (types, axioms) is read from Lean itself
 import re
 from dataclasses import dataclass
 
-# What the paper's checker prepends to a file with no import line.
-DEFAULT_HEADER = "import Mathlib"
+# Lean Workbook's header, what a file with no import line gets. APRIL's Workbook rows carry none and need its `open`s:
+# under a bare `import Mathlib` 61 of its 1,835 gold test proofs fail, under this header none.
+DEFAULT_HEADER = (
+    "import Mathlib\nimport Aesop\n\nset_option maxHeartbeats 400000\n\nopen BigOperators Real Nat Topology Rat"
+)
 
 _HEADER_LINE = re.compile(r"^\s*(?:module|prelude|(?:public\s+)?(?:meta\s+)?import(?:\s+all)?\s+[^\s].*)\s*$")
 _IMPORT_LINE = re.compile(r"^\s*(?:public\s+)?(?:meta\s+)?import\b")

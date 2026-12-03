@@ -13,7 +13,9 @@ from pathlib import Path
 import pytest
 
 from scripts.environments.lean.check_proofs import main
-from scripts.environments.lean.toolchains import INSTALL_FILE, PROFILES
+from scripts.environments.lean.memory_guard import MemoryGuard
+from scripts.environments.lean.repl_session import ReplSession, lean_environment
+from scripts.environments.lean.toolchains import INSTALL_FILE, PROFILES, load_install
 
 _HERE = Path(__file__).parent
 # Read raw: the bare host this suite runs on has no torch, which importing ``halo.env`` pulls in.
@@ -21,12 +23,15 @@ _ROOT = Path(os.environ.get("HALO_TEST_LEAN_ROOT", "")).expanduser()
 
 REFERENCE = "import Mathlib\n\ntheorem halo_check (n : ℕ) (h : 0 < n) : 0 < n ^ 2 := by\n  positivity\n"
 DECIDE = "import Mathlib\n\ntheorem halo_decide : 2 ^ 10 = 1024 := by\n  norm_num\n"
+WORKBOOK = "theorem halo_workbook : sin 0 + π - π = 0 := by\n  simp\n"
 DEFINED = "import Mathlib\n\ndef halo_f (n : ℕ) : ℕ := n + 1\n\ntheorem halo_f_one : halo_f 1 = 2 := by\n  decide\n"
 
 # id -> (reference, candidate, expected paper verdict, expected strict failure checks)
 CASES = {
     "good": (REFERENCE, REFERENCE, True, set()),
     "good_without_imports": (REFERENCE, REFERENCE.removeprefix("import Mathlib\n"), True, set()),
+    # A header-less Workbook file names `sin` and `π` unqualified: only the default header's `open Real` resolves them.
+    "workbook_without_imports": (WORKBOOK, WORKBOOK, True, set()),
     "sorry": (REFERENCE, REFERENCE.replace("positivity", "sorry"), True, {"sorry"}),
     "admit": (REFERENCE, REFERENCE.replace("positivity", "admit"), True, {"sorry"}),
     "native_decide": (DECIDE, DECIDE.replace("norm_num", "native_decide"), True, {"axioms"}),
@@ -67,6 +72,8 @@ CASES = {
     "lean_error": (REFERENCE, REFERENCE.replace("positivity", "exact h"), False, {"lean_error"}),
 }
 TIMEOUT_CASE = (REFERENCE, REFERENCE.replace("  positivity", "  sleep 60000\n  positivity"))
+# About 9.6 GB of list cells, past the default 8192 MB footprint cap.
+HUNGRY_CASE = (REFERENCE, REFERENCE.replace("theorem", "#eval (List.replicate 400000000 0).length\n\ntheorem"))
 
 
 def _installed(profile: str) -> bool:
@@ -157,6 +164,33 @@ def test_a_slow_proof_times_out(profile, tmp_path):
     assert not verdict["paper_pass"] and not verdict["strict_pass"]
     assert "timeout" in {f["check"] for f in verdict["failures"]}
     assert 10 <= verdict["seconds"] < 30
+
+
+def test_a_memory_hungry_proof_stops_at_the_cap(profile, tmp_path):
+    """The cap stops the REPL mid-command, and the next row runs on a fresh one."""
+    reference, candidate = HUNGRY_CASE
+    rows = [
+        {"id": "hungry", "correct_proof": reference, "candidate": candidate},
+        {"id": "after", "correct_proof": reference, "candidate": reference},
+    ]
+    verdicts = _check(tmp_path, profile, rows, "--workers", "1")
+    hungry = verdicts["hungry"]
+    assert not hungry["paper_pass"] and "memory_limit" in {f["check"] for f in hungry["failures"]}, hungry
+    assert verdicts["after"]["strict_pass"], verdicts["after"]["failures"]
+
+
+def test_a_new_header_runs_in_a_fresh_repl(profile):
+    """A second import in one process would copy every module it loads into that process's own memory, 6 GB and more
+    for Mathlib, so each header gets its own process."""
+    install = load_install(_ROOT, profile)
+    session = ReplSession(install, lean_environment(install), MemoryGuard(limit_mb=16384), header_timeout=600)
+    try:
+        for header in ("import Mathlib", "import Mathlib\nimport Aesop"):
+            assert session.run_in_header(header, "example : 1 + 1 = 2 := rfl", 120).status == "ok"
+        assert session.restarts == 1
+        assert session.peak_footprint_mb < 3000, session.peak_footprint_mb
+    finally:
+        session.close()
 
 
 if __name__ == "__main__":

@@ -4,11 +4,12 @@ strict rule (``verdicts.py``). Runs on a CPU host with a profile ``setup_toolcha
 ``halo`` module.
 
     PYTHONPATH=. python scripts/environments/lean/check_proofs.py --root ~/halo-lean --profile v4.22.0-rc4 \\
-        --input generations.jsonl --output verdicts.jsonl --candidate_field response --workers 8
+        --input generations.jsonl --output verdicts.jsonl --candidate_field response
 """
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import threading
@@ -17,6 +18,7 @@ from collections import Counter
 from pathlib import Path
 from queue import Empty, Queue
 
+from scripts.environments.lean.memory_guard import MemoryGuard, reject_over_budget, resolve_usable_memory_mb
 from scripts.environments.lean.proof_text import DEFAULT_HEADER, extract_lean_block, parse_source
 from scripts.environments.lean.repl_session import ReplSession, lean_environment
 from scripts.environments.lean.toolchains import PROFILES, load_install
@@ -77,10 +79,11 @@ def _worker(
     args: argparse.Namespace,
     install,
     env: dict[str, str],
+    guard: MemoryGuard,
     cache: ReferenceTypes,
     stats: dict,
 ) -> None:
-    session = ReplSession(install, env, memory_limit_mb=args.memory_limit_mb, header_timeout=args.header_timeout)
+    session = ReplSession(install, env, guard, header_timeout=args.header_timeout)
     try:
         while True:
             try:
@@ -98,7 +101,10 @@ def _worker(
                 out = {"id": row.get(args.id_field), **out}
             write(out)
     finally:
-        stats[worker_id] = {"peak_rss_mb": round(session.peak_rss_mb, 1), "repl_starts": session.restarts + 1}
+        stats[worker_id] = {
+            "peak_footprint_mb": round(session.peak_footprint_mb, 1),
+            "repl_starts": session.restarts + 1,
+        }
         session.close()
 
 
@@ -131,16 +137,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target_field", default="target", help="field naming the target declaration in full; "
                         "absent or empty, the reference's last theorem or lemma is the target")  # fmt: skip
     parser.add_argument("--id_field", help="field copied into each verdict as `id`")
-    parser.add_argument("--default_header", default=DEFAULT_HEADER, help="imports for a file that has none")
-    parser.add_argument("--workers", type=int, default=4, help="parallel REPL processes")
+    parser.add_argument(
+        "--default_header",
+        default=DEFAULT_HEADER,
+        help="header for a file with no import line (default: Lean Workbook's)",
+    )
+    parser.add_argument("--workers", type=int, help="parallel REPL processes (default: as many as the memory "
+                        "budget holds, at most one per CPU)")  # fmt: skip
     parser.add_argument("--timeout", type=float, default=120.0, help="seconds per candidate (and per reference)")
     parser.add_argument("--probe_timeout", type=float, default=30.0, help="seconds for the type and axiom probe")
     parser.add_argument("--header_timeout", type=float, default=600.0, help="seconds to import a header")
-    parser.add_argument("--memory_limit_mb", type=float, default=12288.0, help="RSS cap per REPL process")
+    parser.add_argument("--memory_limit_mb", type=float, default=8192.0, help="footprint cap per REPL process: "
+                        "its private memory in RAM, compressed or swapped")  # fmt: skip
+    parser.add_argument("--memory_budget_mb", type=float, help="the most the REPLs may hold together, which "
+                        "--workers × --memory_limit_mb must fit (default: half the RAM this process may use)")  # fmt: skip
     parser.add_argument("--max_commands_per_repl", type=int, default=200, help="restart a REPL after this many "
                         "commands, since it keeps every environment it made")  # fmt: skip
     parser.add_argument("--limit", type=int, help="check only the first N rows")
     args = parser.parse_args(argv)
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
+    if args.memory_limit_mb <= 0 or (args.memory_budget_mb is not None and args.memory_budget_mb <= 0):
+        parser.error("--memory_limit_mb and --memory_budget_mb must be positive")
+    budget_mb = resolve_usable_memory_mb() / 2 if args.memory_budget_mb is None else args.memory_budget_mb
+    workers = args.workers
+    if workers is None:
+        workers = max(1, min(os.cpu_count() or 1, int(budget_mb // args.memory_limit_mb)))
+    reject_over_budget(workers, args.memory_limit_mb, budget_mb)
 
     install = load_install(args.root.expanduser().resolve(), args.profile)
     env = lean_environment(install)
@@ -151,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
                 break
             if line.strip():
                 rows.put((index, json.loads(line)))
+    total = rows.qsize()
 
     verdicts: list[dict] = []
     lock = threading.Lock()
@@ -163,12 +187,13 @@ def main(argv: list[str] | None = None) -> int:
             out.write(json.dumps(verdict, ensure_ascii=False) + "\n")
             out.flush()
 
+    guard = MemoryGuard(args.memory_limit_mb)
     cache = ReferenceTypes()
     stats: dict = {}
     start = time.monotonic()
     threads = [
-        threading.Thread(target=_worker, args=(i, rows, write, args, install, env, cache, stats))
-        for i in range(max(1, args.workers))
+        threading.Thread(target=_worker, args=(i, rows, write, args, install, env, guard, cache, stats))
+        for i in range(workers)
     ]
     for thread in threads:
         thread.start()
@@ -177,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     out.close()
     summary = _summary(verdicts, stats, time.monotonic() - start)
     print(json.dumps(summary, indent=2), file=sys.stderr)
+    if len(verdicts) != total:
+        raise SystemExit(
+            f"{total - len(verdicts)} of {total} rows got no verdict: a worker stopped on the error above"
+        )
     return 0
 
 

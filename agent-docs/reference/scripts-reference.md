@@ -314,7 +314,7 @@ torchrun --nproc_per_node=8 tests/gpu/profiling/benchmark_smpo_ep.py --ep 8 --cp
 | Script | Description |
 |--------|-------------|
 | `scripts/environments/lean/setup_toolchain.py` | Install one pinned profile under `--root`: the toolchain into `--elan_home` (default `<root>/elan`, so `~/.elan`'s default stays), the project at its pin with Mathlib's prebuilt cache (`lake exe cache get`), and the Lean REPL built for that toolchain; writes `<root>/<profile>/install.json`. It never builds Mathlib: it stops unless `lake build --no-build Mathlib` holds after the download. `--project` adopts a checkout already at the pin instead of fetching one |
-| `scripts/environments/lean/check_proofs.py` | Check the JSONL rows of `--input` and write one verdict per row to `--output`, in completion order with the input `index`, plus a summary on stderr. `--candidate_field` (default `candidate`) holds the proof or a model response, whose last fenced Lean block is checked. The statement to keep comes from `--reference_field`, by default `correct_proof` and else `incorrect_proof`, and the target is `--target_field` (default `target`) or the reference's last theorem or lemma. `--workers` REPL processes (4), `--timeout` per candidate (120 s), `--memory_limit_mb` RSS cap per REPL (12288), `--max_commands_per_repl` before a restart (200) |
+| `scripts/environments/lean/check_proofs.py` | Check the JSONL rows of `--input` and write one verdict per row to `--output`, in completion order with the input `index`, plus a summary on stderr. `--candidate_field` (default `candidate`) holds the proof or a model response, whose last fenced Lean block is checked. The statement to keep comes from `--reference_field`, by default `correct_proof` and else `incorrect_proof`, and the target is `--target_field` (default `target`) or the reference's last theorem or lemma. `--workers` REPL processes (as many as the memory budget holds, at most one per CPU), `--timeout` per candidate (120 s), `--memory_limit_mb` footprint cap per REPL (8192), `--memory_budget_mb` the REPLs may hold together (half the RAM the process may use: the host's, or a cgroup v2 container's limit below it), `--max_commands_per_repl` before a restart (200). See [Memory](#memory) |
 
 The profiles (`toolchains.py`):
 
@@ -323,17 +323,30 @@ The profiles (`toolchains.py`):
 | `v4.33.1` | `v4.33.1` | `google-deepmind/formal-conjectures` @ `9097e2f` | `0df444a` | `v4.33.0` |
 | `v4.22.0-rc4` | `v4.22.0-rc4` | `leanprover-community/mathlib4` @ `928758ac` (tag `v4.22.0-rc4`), APRIL's toolchain | `928758ac` | `v4.22.0-rc4` |
 
-Each REPL imports a file's header once and reuses the environment; a file with no import line gets `import Mathlib`, as APRIL's checker does. Every row gets both verdicts:
+Each REPL imports one header and reuses its environment for every row under it; a row with a different header restarts the REPL ([Memory](#memory) says why). A file with no import line gets Lean Workbook's header (`import Mathlib`, `import Aesop`, `set_option maxHeartbeats 400000`, `open BigOperators Real Nat Topology Rat`; `--default_header` replaces it). APRIL's Workbook rows carry no header and need its `open`s: under the bare `import Mathlib` that APRIL's own checker prepends, 61 of the 1,835 gold test proofs fail. Every row gets both verdicts:
 
 - `paper_pass`, also `compiles`: no error-severity message, within the timeout and the memory cap. This is APRIL's rule, under which `sorry`, `native_decide` and a changed statement all pass.
 - `strict_pass`: the paper rule, and also no `sorry` or `admit`; `#print axioms` on the target names only `propext`, `Classical.choice` and `Quot.sound`; the target is still a `theorem` or `lemma` whose elaborated type (`#check` under `pp.all`, binder names and kinds included) equals the reference's; and the candidate adds no `axiom`, `opaque`, meta command (`#eval`, `run_cmd`, `elab`, …), `debug.*` or `trust` option, or definition-like command (`def`, `instance`, `notation`, …) that is missing from the reference or differs from it in its text.
 
 A verdict also holds `failures` (`check` and `detail` per failure, the paper ones included), `messages` (line numbers in the candidate's own text), `axioms`, `seconds` for the candidate and its probe, `reference_seconds` and `header_added`. The reference is elaborated only up to the target's statement, with its proof replaced by `sorry`. REPL commands run with Lean's default options, not a lakefile's `leanOptions`.
 
+### Memory
+
+A REPL's first import maps the module files and shares them with every other REPL, so it holds under 1 GB of its own once Mathlib is loaded. A second import in the same process copies every module it loads into the process's own memory instead: 6 to 8 GB for all of Mathlib, 3 to 4 GB for `Mathlib.Tactic`. Model responses carry many distinct import lines, so a REPL that kept each one's environment grew past 30 GB, and four of them exhausted a 32 GB laptop until the kernel watchdog restarted it. Hence one header per REPL.
+
+A proof can still allocate without bound within its timeout, so the checker also reads each REPL's footprint ten times a second while a command runs: its private memory in RAM, compressed or swapped (macOS `phys_footprint`; Linux anonymous RSS plus swap, or all of RSS where the kernel does not split it, as under gVisor). `ps` RSS would not do: it drops the pages macOS compresses under pressure, and it counts the Mathlib files every REPL maps and shares.
+
+- A REPL past `--memory_limit_mb` is killed and its row fails with `memory_limit`.
+- While the host reports memory pressure (macOS warn or critical, Linux under a tenth of its RAM available), the run's largest REPL is killed and its row fails with `memory_pressure`. That verdict says the host ran short, not the candidate, so rerun those rows on a quieter host.
+- A run whose `--workers` × `--memory_limit_mb` exceeds `--memory_budget_mb` is refused before any REPL starts, naming the worker count that fits. The default budget reads a container's own cgroup limit but not a cgroup nested below it (a Slurm job, a systemd scope): pass `--memory_budget_mb` there.
+- A run where any row gets no verdict, because a worker stopped on an error, exits non-zero.
+
+The summary on stderr reports each worker's `peak_footprint_mb` and `repl_starts`, which counts the restarts for a new header.
+
 ```bash
 PYTHONPATH=. python3.12 scripts/environments/lean/setup_toolchain.py --root ~/halo-lean --profile v4.22.0-rc4
 PYTHONPATH=. python3.12 scripts/environments/lean/check_proofs.py --root ~/halo-lean --profile v4.22.0-rc4 \
-    --input generations.jsonl --output verdicts.jsonl --candidate_field response --workers 4
+    --input generations.jsonl --output verdicts.jsonl --candidate_field response
 HALO_TEST_LEAN_ROOT=~/halo-lean python3.12 -m pytest tests/cpu/lean
 ```
 

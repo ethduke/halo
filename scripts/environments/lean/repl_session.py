@@ -1,8 +1,8 @@
-"""One Lean REPL process: commands over JSON lines, a wall-clock timeout and a resident-memory cap per command.
+"""One Lean REPL process: commands over JSON lines, a wall-clock timeout per command, and the run's memory guard
+polled while a command runs.
 
-Each distinct import header is elaborated once and its environment reused, so ``import Mathlib`` loads once per
-process rather than once per check. A command that times out or crosses the cap kills the process; the next command
-starts a fresh one.
+A process imports one header and reuses its environment for every command under it; a different header restarts
+the process. A command that times out or that the guard stops kills the process; the next command starts a fresh one.
 """
 
 import json
@@ -15,17 +15,18 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from scripts.environments.lean.memory_guard import MemoryGuard
 from scripts.environments.lean.toolchains import Install
 
-_RSS_POLL_SECONDS = 0.25
+_MEMORY_POLL_SECONDS = 0.1
 
 
 @dataclass
 class ReplResult:
-    status: str  # ok | timeout | memory_limit | crash
+    status: str  # ok | timeout | memory_limit | memory_pressure | crash
     response: dict | None
     seconds: float
-    peak_rss_mb: float
+    peak_footprint_mb: float
     detail: str = ""
 
 
@@ -50,33 +51,28 @@ def lean_environment(install: Install) -> dict[str, str]:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def _rss_mb(pid: int) -> float:
-    status = Path(f"/proc/{pid}/status")
-    if status.exists():
-        for line in status.read_text().splitlines():
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) / 1024
-        return 0.0
-    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout
-    return int(out.strip()) / 1024 if out.strip() else 0.0
-
-
 class ReplSession:
-    def __init__(self, install: Install, env: dict[str, str], memory_limit_mb: float, header_timeout: float):
+    def __init__(self, install: Install, env: dict[str, str], guard: MemoryGuard, header_timeout: float):
         self._install = install
         self._env = env
-        self._memory_limit_mb = memory_limit_mb
+        self._guard = guard
         self._header_timeout = header_timeout
         self._process: subprocess.Popen | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
-        self._header_envs: dict[str, int] = {}
+        self._header: str | None = None
+        self._header_env = 0
         self.commands_run = 0
-        self.peak_rss_mb = 0.0
+        self.peak_footprint_mb = 0.0
         self.restarts = 0
 
     def run_in_header(self, header: str, cmd: str, timeout: float) -> ReplResult:
-        """Run ``cmd`` in the environment ``header`` imports, importing it first if this process has not."""
-        if header not in self._header_envs:
+        """Run ``cmd`` in the environment ``header`` imports, in a fresh process unless this one imported it.
+
+        Only a process's first import maps the module files it shares with every other REPL; a second one copies each
+        module it loads into the process's own memory, several GB for Mathlib.
+        """
+        if header != self._header:
+            self.close()
             result = self.run(header, None, self._header_timeout)
             if result.status != "ok" or "env" not in (result.response or {}):
                 result.detail = f"header failed: {result.detail or json.dumps(result.response)[:2000]}"
@@ -84,10 +80,10 @@ class ReplSession:
             errors = [m for m in result.response.get("messages", []) if m.get("severity") == "error"]
             if errors:
                 return ReplResult(
-                    "header_error", result.response, result.seconds, result.peak_rss_mb, errors[0]["data"]
+                    "header_error", result.response, result.seconds, result.peak_footprint_mb, errors[0]["data"]
                 )
-            self._header_envs[header] = result.response["env"]
-        return self.run(cmd, self._header_envs[header], timeout)
+            self._header, self._header_env = header, result.response["env"]
+        return self.run(cmd, self._header_env, timeout)
 
     def run(self, cmd: str, env: int | None, timeout: float) -> ReplResult:
         """Send one command and wait for its answer. Returns ``crash`` when the REPL exits or answers with no JSON."""
@@ -111,14 +107,15 @@ class ReplSession:
                 self.close()
                 return ReplResult("timeout", None, now - start, peak, f"no answer within {timeout:g}s")
             if now >= next_poll:
-                peak = max(peak, _rss_mb(self._process.pid))
-                self.peak_rss_mb = max(self.peak_rss_mb, peak)
-                next_poll = now + _RSS_POLL_SECONDS
-                if peak > self._memory_limit_mb:
+                reading = self._guard.poll(self._process.pid)
+                peak = max(peak, reading.footprint_mb)
+                self.peak_footprint_mb = max(self.peak_footprint_mb, peak)
+                next_poll = now + _MEMORY_POLL_SECONDS
+                if reading.stop:
                     self.close()
-                    return ReplResult("memory_limit", None, now - start, peak, f"RSS {peak:.0f} MB over the cap")
+                    return ReplResult(reading.stop, None, now - start, peak, reading.detail)
             try:
-                line = self._lines.get(timeout=_RSS_POLL_SECONDS)
+                line = self._lines.get(timeout=_MEMORY_POLL_SECONDS)
             except queue.Empty:
                 continue
             if line is None:
@@ -143,18 +140,18 @@ class ReplSession:
 
     def close(self) -> None:
         if self._process is not None:
+            self._guard.forget(self._process.pid)
             self._process.kill()
             self._process.wait()
             self._process = None
-            self._header_envs.clear()
+            self._header = None
             self.restarts += 1
             self.commands_run = 0
 
     def _ensure_started(self) -> None:
         if self._process is not None and self._process.poll() is None:
             return
-        self._process = None
-        self._header_envs.clear()
+        self.close()
         self._lines = queue.Queue()
         self._process = subprocess.Popen(
             [self._install.repl_binary],
