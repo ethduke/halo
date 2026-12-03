@@ -17,6 +17,7 @@ import gzip
 import json
 import random
 import re
+import subprocess
 from pathlib import Path
 
 import oma_corpus
@@ -188,7 +189,9 @@ def main() -> None:
     with gzip.open(args.out / "eval.jsonl.gz", "wt") as f:
         for n, row in enumerate(selected):
             f.write(json.dumps({"id": n, **{k: row.get(k) for k in SCHEMA}}, ensure_ascii=False) + "\n")
+    oma_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=args.oma, capture_output=True, text=True, check=True)
     report = {
+        "oma_commit": oma_commit.stdout.strip(),
         "candidates": len(candidates),
         "dropped": dict(dropped),
         "containment_threshold": args.containment,
