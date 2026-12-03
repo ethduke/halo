@@ -11,11 +11,13 @@ the proofs `--heldout` lists; `--split train` reads every proof whose source-pro
 """
 
 import argparse
+import collections
 import json
 import random
 import time
 from pathlib import Path
 
+import build_heldout_split
 import check_pool
 import lean_check
 import mutations
@@ -71,8 +73,27 @@ def select_sources(args: argparse.Namespace) -> list[tuple[str, oma_corpus.LeanF
     ]
     rng = random.Random(args.seed)
     rng.shuffle(sources)
-    sources = sources[: args.max_sources]
-    return sources
+    if args.stratify:
+        return stratified_sample(sources, args.max_sources, rng)
+    return sources[: args.max_sources]
+
+
+def stratified_sample(
+    sources: list[tuple[str, oma_corpus.LeanFile]], count: int, rng: random.Random
+) -> list[tuple[str, oma_corpus.LeanFile]]:
+    """`count` sources split over (family, length bucket) strata in proportion (largest remainder), then shuffled."""
+    strata: dict[tuple[str, str], list] = collections.defaultdict(list)
+    for group, lean_file in sources:
+        key = (problem_ids.family(lean_file.problem_id), build_heldout_split.length_bucket(lean_file.code_lines))
+        strata[key].append((group, lean_file))
+    count = min(count, len(sources))
+    quotas = {key: count * len(members) / len(sources) for key, members in strata.items()}
+    taken = {key: int(quota) for key, quota in quotas.items()}
+    for key in sorted(quotas, key=lambda k: (taken[k] - quotas[k], k))[: count - sum(taken.values())]:
+        taken[key] += 1
+    picked = [item for key in sorted(strata) for item in strata[key][: taken[key]]]
+    rng.shuffle(picked)
+    return picked
 
 
 def read_sources(path: Path) -> list[tuple[str, oma_corpus.LeanFile]]:
@@ -98,6 +119,10 @@ def main() -> None:
     parser.add_argument("--mutant-timeout", type=float, default=60)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--memory-limit-mb", type=float, default=6000, help="cap on each REPL's phys_footprint")
+    parser.add_argument("--memory-budget-fraction", type=float, default=0.5, help="share of RAM all caps may add to")
+    parser.add_argument(
+        "--stratify", action="store_true", help="sample by (family, length bucket) in proportion, not the first N"
+    )
     parser.add_argument("--seed", type=int, default=20261202)
     parser.add_argument("--export-sources", type=Path, help="write the selected sources as JSONL and stop")
     parser.add_argument("--sources", type=Path, help="JSONL from --export-sources, read instead of selecting")
@@ -122,7 +147,7 @@ def main() -> None:
 
     if args.out.exists():
         done = {json.loads(line)["problem_id"] for line in args.out.open()}
-    lean_check.reject_over_budget(args.workers, args.memory_limit_mb)
+    lean_check.reject_over_budget(args.workers, args.memory_limit_mb, args.memory_budget_fraction)
     workspace = lean_check.LeanWorkspace(args.fc, args.oma, args.repl, args.memory_limit_mb)
     workspace.stage()
     if args.prebuild:

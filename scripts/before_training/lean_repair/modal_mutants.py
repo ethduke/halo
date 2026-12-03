@@ -105,7 +105,10 @@ def main(
     only: int = -1,
     download: str = "",
     extra: str = "",
+    memory_mb: str = "",
+    timeout_s: int = 24 * 3600,
 ) -> None:
+    """`memory_mb` lists one container size per shard (comma-separated); `timeout_s` caps every shard's run time."""
     # The image's statements and reductions come from this checkout; every job records which commit they are.
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=oma_local, capture_output=True, text=True, check=True)
     with volume.batch_upload(force=True) as batch:
@@ -113,12 +116,21 @@ def main(
         batch.put_file(heldout, f"/{job}/heldout_ids.jsonl")
         batch.put_file(io.BytesIO(commit.stdout.encode()), f"/{job}/oma_commit.txt")
     indices = [only] if only >= 0 else list(range(shards))
-    args = [(job, i, shards, extra.split()) for i in indices]
-    for tail in run_shard.starmap(args):
-        print(tail)
+    sizes = [int(m) for m in memory_mb.split(",")] if memory_mb else [MEMORY_MB] * shards
+    calls = [
+        run_shard.with_options(memory=sizes[i], timeout=timeout_s).spawn(job, i, shards, extra.split())
+        for i in indices
+    ]
+    for i, call in zip(indices, calls, strict=True):
+        try:
+            print(f"shard {i} ({sizes[i]} MB):\n{call.get()}")
+        except Exception as error:  # a timed-out or killed shard still leaves its rows on the Volume
+            print(f"shard {i} ({sizes[i]} MB) ended with {type(error).__name__}: {error}")
     if download:
         Path(download).mkdir(parents=True, exist_ok=True)
         for i in indices:
             for suffix in ("jsonl", "log"):
+                if not any(e.path.endswith(f"shard{i}.{suffix}") for e in volume.listdir(f"/{job}")):
+                    continue
                 data = b"".join(volume.read_file(f"/{job}/shard{i}.{suffix}"))
                 Path(download, f"{job}.shard{i}.{suffix}").write_bytes(data)

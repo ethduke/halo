@@ -84,13 +84,13 @@ def resolve_memory_mb() -> float:
     return host if limit == "max" else min(host, int(limit) / 2**20)
 
 
-def reject_over_budget(workers: int, limit_mb: float) -> None:
-    """Refuse REPL caps that add up past half the RAM this process may use."""
-    budget = resolve_memory_mb() / 2
+def reject_over_budget(workers: int, limit_mb: float, fraction: float = 0.5) -> None:
+    """Refuse REPL caps that add up past `fraction` of the RAM this process may use (half by default)."""
+    budget = resolve_memory_mb() * fraction
     if workers * limit_mb > budget:
         raise SystemExit(
-            f"{workers} REPLs capped at {limit_mb:.0f} MB may hold {workers * limit_mb:.0f} MB, over half the RAM "
-            f"({budget:.0f} MB): lower --workers or --memory-limit-mb"
+            f"{workers} REPLs capped at {limit_mb:.0f} MB may hold {workers * limit_mb:.0f} MB, over the "
+            f"{budget:.0f} MB budget: lower --workers or --memory-limit-mb"
         )
 
 
@@ -246,6 +246,7 @@ class ReplSession:
             footprint = get_footprint_mb(proc.pid)
             self.peak_footprint_mb = max(self.peak_footprint_mb, footprint)
             if footprint > self.workspace.memory_limit_mb:
+                print(f"memory cap: REPL {proc.pid} at {footprint:.0f} MB killed", file=sys.stderr, flush=True)
                 over_cap.set()
                 proc.kill()
                 return

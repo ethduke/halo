@@ -70,6 +70,8 @@ def classify(verdict: dict) -> str:
     conclusion, reason = verdict["conclusion"], verdict["reason"]
     if conclusion is None:
         return "unknown"
+    if conclusion == "api_error":
+        return "api_error"
     if conclusion == "success":
         return "passed"
     if conclusion in ("cancelled", "skipped", "stale"):
@@ -175,7 +177,11 @@ def main() -> None:
         for i, row in enumerate(rows):
             sha = row["rejected_commit"]
             if sha not in cache:
-                cache[sha] = {"sha": sha, **read_verdict(sha)}
+                try:
+                    verdict = read_verdict(sha)
+                except RuntimeError:  # GitHub kept failing on this commit; counted apart, not as unknown
+                    verdict = {"conclusion": "api_error", "reason": None}
+                cache[sha] = {"sha": sha, **verdict}
                 out.write(json.dumps(cache[sha]) + "\n")
                 out.flush()
             if i % 200 == 0:
