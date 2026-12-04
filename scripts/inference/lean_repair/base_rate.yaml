@@ -1,0 +1,43 @@
+# Fixed settings of the Lean proof-repair base-rate measurement (modal_generate.py, repair_rounds.py).
+seed: 20261202            # request i of a round samples with seed + i
+temperature: 0.6
+top_p: 0.95
+max_tokens: 16384         # reasoning and answer together
+max_model_len: 65536
+concurrency: 64
+rounds: 3
+sample_size: 200          # one row per source theorem
+
+# One entry per model: the Hub id and the Modal function that serves it; for vLLM, extra `vllm serve` arguments
+# and extra request fields; for transformers, the rows per batch and the seconds of generation
+# after which no new batch starts.
+# For a hosted API (`server: api`), the OpenAI-compatible base URL and the Modal secret
+# that holds its key as INFERENCE_API_KEY.
+models:
+  gpt-oss-20b:
+    model: openai/gpt-oss-20b
+    server: vllm
+    serve_args:
+      - --chat-template=/jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+      - --reasoning-parser-plugin=/opt/gpt_oss_reasoning_parser.py
+      - --reasoning-parser=openai_gptoss
+    request: {reasoning_effort: medium}
+  qwen3-4b:
+    model: Qwen/Qwen3-4B-Instruct-2507
+    server: vllm
+    serve_args: []
+    request: {}
+  # Halo's Inkling 2 vLLM image registers no Inkling2Loop architecture, so Mini runs through transformers.
+  inkling2-mini:
+    model: thinkingmachines/Inkling-2-Mini
+    server: transformers
+    batch_size: 32
+    generate_budget_seconds: 6000
+  # Hugging Face's router; the suffix after the colon names the provider that answers.
+  inkling2-mini-hf:
+    model: thinkingmachines/Inkling-2-Mini:deepinfra
+    server: api
+    base_url: https://router.huggingface.co/v1
+    api_secret: inference-api
+    concurrency: 16         # the provider rate-limits 64 parallel requests
+    request: {}
