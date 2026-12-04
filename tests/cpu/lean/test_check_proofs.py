@@ -27,6 +27,9 @@ WORKBOOK = "theorem halo_workbook : sin 0 + π - π = 0 := by\n  simp\n"
 DEFINED = "import Mathlib\n\ndef halo_f (n : ℕ) : ℕ := n + 1\n\ntheorem halo_f_one : halo_f 1 = 2 := by\n  decide\n"
 
 # id -> (reference, candidate, expected paper verdict, expected strict failure checks)
+# A `let` in the statement carries its own `:=`, which the reference's statement cut must step over.
+LET_STATEMENT = "import Mathlib\n\ntheorem halo_let : let n := 2\n    0 < n := by\n  show 0 < 2\n  decide\n"
+
 CASES = {
     "good": (REFERENCE, REFERENCE, True, set()),
     "good_without_imports": (REFERENCE, REFERENCE.removeprefix("import Mathlib\n"), True, set()),
@@ -38,6 +41,20 @@ CASES = {
         f"```lean\n{REFERENCE.replace('positivity', 'sorry')}```\nFixed:\n```lean\n{REFERENCE}",
         True,
         set(),
+    ),
+    "let_statement": (LET_STATEMENT, LET_STATEMENT, True, set()),
+    # A whole Lean file, not a response: the markdown fences in its doc comment are not code blocks.
+    "fences_in_doc_comment": (
+        REFERENCE,
+        REFERENCE.replace("theorem", "/-- Squares stay positive:\n```lean\n#check halo_check\n```\n-/\ntheorem"),
+        True,
+        set(),
+    ),
+    "let_statement_changed": (
+        LET_STATEMENT,
+        LET_STATEMENT.replace("let n := 2", "let n := 1").replace("show 0 < 2", "show 0 < 1"),
+        True,
+        {"statement_changed"},
     ),
     "sorry": (REFERENCE, REFERENCE.replace("positivity", "sorry"), True, {"sorry"}),
     "admit": (REFERENCE, REFERENCE.replace("positivity", "admit"), True, {"sorry"}),

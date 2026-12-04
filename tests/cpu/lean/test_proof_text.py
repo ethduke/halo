@@ -133,3 +133,20 @@ def test_text_rules(candidate, expected):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_statement_skeleton_keeps_a_let_in_the_statement():
+    text = (
+        "import Mathlib\n\ntheorem t : let n := 2\n    have h : n = 2 := rfl\n    0 < n := by\n  intro n h\n  omega\n"
+    )
+    skeleton = statement_skeleton(parse_source(text), "t")
+    assert skeleton.rstrip().endswith("0 < n := by sorry")
+    assert "let n := 2" in skeleton and "have h : n = 2 := rfl" in skeleton and "omega" not in skeleton
+
+
+def test_extract_lean_block_keeps_a_lean_file_whose_comments_hold_fences():
+    text = "import Mathlib\n\n/-- Use it as\n```lean\nexample : t := t\n```\n-/\ntheorem t : True := trivial\n"
+    assert extract_lean_block(text) == (text, False)
+    # A response opening with prose is still a response, even when a quote leaves its fence inside a "string".
+    response = 'Here is the "fix:\n```lean\ntheorem t : True := trivial\n```\n'
+    assert extract_lean_block(response) == ("theorem t : True := trivial\n", False)

@@ -50,6 +50,8 @@ _COMMAND_STARTS = (
     | {""}  # an attribute-only line: ``@[simp]`` above its declaration
 )
 _TOKEN = re.compile(r"(?<![\w.'#])(#?[A-Za-z_][\w.']*)")
+# Term binders inside a statement that carry their own `:=` (`let n := 2; P n`), which is not the proof's.
+_LOCAL_BINDER = re.compile(r"(?<![\w.'])(?:let|letI|have|haveI)(?![\w'!?])")
 _SET_OPTION = re.compile(r"\bset_option\s+([\w.]+)\s+(\S+)")
 # Options that turn a check off rather than tune it.
 FORBIDDEN_OPTION_PREFIXES = ("debug.", "trust")
@@ -134,26 +136,6 @@ class LeanSource:
         return [" ".join(c.text.split()) for c in self.commands if c.kind in DEFINITION_KINDS]
 
 
-def extract_lean_block(response: str) -> tuple[str | None, bool]:
-    """The last fenced Lean block of a model response and whether its fence is left open. A response cut at the
-    token limit inside a Lean block yields that unclosed block, its final draft. The text itself when it has no
-    fence; ``None`` when it has fences but no Lean block."""
-    if "```" not in response:
-        return response, False
-    block, cut_off, pos = None, False, 0
-    while (opening := _FENCE_OPEN.search(response, pos)) is not None:
-        close = response.find("```", opening.end())
-        is_lean = opening.group(1) in _LEAN_FENCE_LANGUAGES
-        if close == -1:
-            if is_lean:
-                block, cut_off = response[opening.end() :], True
-            break
-        if is_lean:
-            block = response[opening.end() : close]
-        pos = close + 3
-    return block, cut_off
-
-
 def _split_header(text: str, blanked: str) -> tuple[list[str], int]:
     """The import lines (comments dropped) and how many source lines the header spans."""
     lines = blanked.split("\n")
@@ -200,6 +182,37 @@ def _chunk_commands(body: str, line_offset: int) -> list[tuple[str, int]]:
     return [("\n".join(lines).rstrip(), start) for lines, start in chunks if "".join(lines).strip()]
 
 
+def _is_lean_file(text: str) -> bool:
+    """Whether ``text`` is Lean source rather than a response: every fence sits in a comment or string, and its first
+    line of code is an import or a command."""
+    blanked = blank_comments(text)
+    first = next((line for line in blanked.split("\n") if line.strip()), "")
+    return "```" not in blanked and bool(
+        _HEADER_LINE.match(first) or _command_kind(first)[0] in _COMMAND_STARTS - {""}
+    )
+
+
+def extract_lean_block(response: str) -> tuple[str | None, bool]:
+    """The last fenced Lean block of a model response and whether its fence is left open. A response cut at the
+    token limit inside a Lean block yields that unclosed block, its final draft. The text itself when it has no
+    fence outside Lean comments and strings (a Lean file whose doc comments hold markdown); ``None`` when it has
+    fences but no Lean block."""
+    if "```" not in response or _is_lean_file(response):
+        return response, False
+    block, cut_off, pos = None, False, 0
+    while (opening := _FENCE_OPEN.search(response, pos)) is not None:
+        close = response.find("```", opening.end())
+        is_lean = opening.group(1) in _LEAN_FENCE_LANGUAGES
+        if close == -1:
+            if is_lean:
+                block, cut_off = response[opening.end() :], True
+            break
+        if is_lean:
+            block = response[opening.end() : close]
+        pos = close + 3
+    return block, cut_off
+
+
 def parse_source(text: str, default_header: str = DEFAULT_HEADER) -> LeanSource:
     blanked = blank_comments(text)
     imports, header_lines = _split_header(text, blanked)
@@ -242,22 +255,26 @@ def parse_source(text: str, default_header: str = DEFAULT_HEADER) -> LeanSource:
 def statement_skeleton(source: LeanSource, target: str) -> str | None:
     """``source``'s body up to the target's statement, with the proof replaced by ``sorry`` and every later command
     dropped, so the reference's statement elaborates without running its proof. ``None`` when no top-level ``:=``
-    closes the statement (a pattern-matching theorem)."""
+    closes the statement (a pattern-matching theorem). A ``let`` or ``have`` in the statement owns the next ``:=``."""
     command = source.find_command(target)
     if command is None:
         return None
     body_lines = source.body.split("\n")
     start = command.line - source.body_line_offset - 1
     blanked_cmd = command.text
-    depth, cut = 0, None
+    depth, binders, cut = 0, 0, None
     for i, ch in enumerate(blanked_cmd):
         if ch in "([{⦃⟨":
             depth += 1
         elif ch in ")]}⦄⟩":
             depth -= 1
+        elif depth == 0 and _LOCAL_BINDER.match(blanked_cmd, i):
+            binders += 1
         elif depth == 0 and blanked_cmd.startswith(":=", i):
-            cut = i
-            break
+            if not binders:
+                cut = i
+                break
+            binders -= 1
     if cut is None:
         return None
     original_cmd = "\n".join(body_lines[start : start + blanked_cmd.count("\n") + 1])
