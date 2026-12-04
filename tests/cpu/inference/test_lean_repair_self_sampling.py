@@ -1,0 +1,139 @@
+#!/usr/bin/env python
+"""Round-0 self-sampling bookkeeping: one check row per distinct proof, follow-ups only where they can teach, and
+GRPO groups only over items whose answers both passed and failed."""
+
+import argparse
+import json
+
+import pytest
+
+from tests.common.repo import load_script_module
+
+# self_sampling imports its sibling by bare name, as the script does when run from its own directory.
+load_script_module("scripts/inference/lean_repair/repair_rounds.py", register=True)
+self_sampling = load_script_module("scripts/inference/lean_repair/self_sampling.py")
+
+
+def _item(item_id: str) -> dict:
+    return {
+        "id": item_id,
+        "source": "mutant",
+        "group": f"mutant:{item_id}",
+        "error_type": "tme",
+        "incorrect_proof": "theorem t : 1 = 1 := by\n  simp\n",
+        "correct_proof": "theorem t : 1 = 1 := by\n  rfl\n",
+        "error": "simp made no progress",
+        "line_at_error": "  simp",
+        "state_at_error": "⊢ 1 = 1",
+    }
+
+
+def _answer(answer_id: str, proof: str = "rfl", finish_reason: str = "stop") -> dict:
+    return {
+        "id": answer_id,
+        "content": f"Fixed.\n```lean\ntheorem t : 1 = 1 := by\n  {proof}\n```",
+        "reasoning": "think",
+        "finish_reason": finish_reason,
+        "prompt_tokens": 100,
+        "completion_tokens": 200,
+    }
+
+
+def _verdict(answer_id: str, passed: bool, check: str = "lean_error") -> dict:
+    failures = [] if passed else [{"check": check, "detail": "x"}]
+    messages = [] if passed else [{"severity": "error", "line": 2, "column": 2, "data": "unknown tactic"}]
+    return {"id": answer_id, "strict_pass": passed, "cut_off": False, "failures": failures, "messages": messages}
+
+
+def _write(path, rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def _read(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_check_input_sends_one_row_per_distinct_proof_and_skips_unreadable_answers(tmp_path):
+    _write(tmp_path / "items.jsonl", [_item("a"), _item("b")])
+    _write(
+        tmp_path / "k4.generations.jsonl",
+        [
+            _answer("a#0", "rfl"),
+            _answer("a#1", "rfl   "),  # the same proof up to whitespace
+            _answer("a#2", "norm_num"),
+            _answer("a#3", "rfl", finish_reason="length"),
+            _answer("b#0", "rfl"),  # the same text on another item is checked again
+            {"id": "b#1", "error": "HTTP 429"},
+        ],
+    )
+    self_sampling.check_input(argparse.Namespace(run=tmp_path, tag="k4"))
+    rows = {r["id"]: r for r in _read(tmp_path / "k4.check_input.jsonl")}
+    assert sorted(rows) == ["a#0", "a#2", "b#0"]
+    assert rows["a#0"]["duplicates"] == ["a#1"]
+    assert rows["a#2"]["duplicates"] == [] and rows["b#0"]["duplicates"] == []
+    assert rows["a#0"]["correct_proof"] == _item("a")["correct_proof"] and rows["a#0"]["item_id"] == "a"
+
+
+def _first_round(tmp_path, outcomes: dict[str, list]):
+    """Items with four answers each; an outcome is True, False or a failure check name for an ungradable answer."""
+    _write(tmp_path / "items.jsonl", [_item(i) for i in outcomes])
+    generations, verdicts = [], []
+    for item_id, results in outcomes.items():
+        for k, result in enumerate(results):
+            answer_id = f"{item_id}#{k}"
+            generations.append(_answer(answer_id, "rfl" if result is True else f"tactic{k}"))
+            if isinstance(result, str):
+                verdicts.append(_verdict(answer_id, False, check=result))
+            else:
+                verdicts.append(_verdict(answer_id, result))
+    _write(tmp_path / "k4.generations.jsonl", generations)
+    _write(tmp_path / "k4.verdicts.jsonl", verdicts)
+
+
+def test_followups_top_up_mixed_items_and_send_failed_answers_back_with_their_feedback(tmp_path):
+    _first_round(
+        tmp_path,
+        {
+            "mixed": [True, False, False, True],
+            "solved": [True, True, True, True],
+            "unsolved": [False, False, False, False],
+            "ungradable": [True, False, "memory_limit", False],
+        },
+    )
+    self_sampling.followups(argparse.Namespace(run=tmp_path))
+    requests = {r["id"]: r for r in _read(tmp_path / "fu.requests.jsonl")}
+    topup = sorted(i for i in requests if not i.endswith(".r2"))
+    round2 = sorted(i for i in requests if i.endswith(".r2"))
+    assert topup == ["mixed#4", "mixed#5", "mixed#6", "mixed#7"]
+    # at most two distinct failed answers per item; none for an item whose answers were not all graded
+    assert round2 == ["mixed#1.r2", "mixed#2.r2", "unsolved#0.r2", "unsolved#1.r2"]
+    messages = requests["mixed#1.r2"]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert "tactic1" in messages[2]["content"] and "unknown tactic" in messages[3]["content"]
+
+
+def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp_path):
+    run, followups, out = tmp_path / "run", tmp_path / "fu", tmp_path / "out"
+    run.mkdir()
+    followups.mkdir()
+    _first_round(
+        run,
+        {"mixed": [True, False, False, False], "solved": [True, True, True, True], "unsolved": [False] * 4},
+    )
+    _write(followups / "fu.generations.jsonl", [_answer("unsolved#0.r2", "rfl"), _answer("mixed#1.r2", "bad")])
+    _write(followups / "fu.verdicts.jsonl", [_verdict("unsolved#0.r2", True), _verdict("mixed#1.r2", False)])
+    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out))
+    groups = _read(out / "grpo_groups.jsonl")
+    assert [g["item_id"] for g in groups] == ["mixed"]
+    assert [c["reward"] for c in groups[0]["completions"]] == [1, 0, 0, 0]
+    second = _read(out / "round2_passes.jsonl")
+    assert [p["id"] for p in second] == ["unsolved#0.r2"]
+    assert "tactic0" in second[0]["attempt1"] and "unknown tactic" in second[0]["feedback"]
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["first_round"]["passes"] == 5
+    assert summary["first_round"]["items_with_no_pass"] == 1
+    assert summary["round2"]["no_pass_items_rescued"] == 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
