@@ -270,13 +270,13 @@ def eval_group(group: str) -> str:
 
 
 def self_sample_chains(
-    items: list[dict], generations: list[dict], verdicts: list[dict], per_prompt: int
+    items: list[dict], generations: list[dict], verdicts: list[dict]
 ) -> tuple[list[RepairChain], dict]:
-    """Mini's own strictly passing, complete first-round replies with their reasoning, at most `per_prompt` per item,
-    and the count of each reason a reply was left out. Raises when no passing reply carries reasoning."""
+    """Mini's own strictly passing, complete first-round replies with their reasoning, in sample order, and the count
+    of each reason a reply was left out. Raises when no passing reply carries reasoning."""
     by_item = {item["id"]: item for item in items}
     verdict_by_id = {verdict["id"]: verdict for verdict in verdicts}
-    chains, left_out, kept = [], collections.Counter(), collections.Counter()
+    chains, left_out = [], collections.Counter()
     for generation in sorted(generations, key=lambda generation: generation["id"]):
         item = by_item[generation["id"].partition("#")[0]]
         verdict = verdict_by_id.get(generation["id"])
@@ -287,10 +287,7 @@ def self_sample_chains(
             left_out["failed or cut off"] += 1
         elif not reasoning:
             left_out["passed without reasoning"] += 1
-        elif kept[item["id"]] >= per_prompt:
-            left_out["over the per-prompt limit"] += 1
         else:
-            kept[item["id"]] += 1
             chains.append(
                 RepairChain(
                     id=f"{SELF_SOURCE}/{generation['id']}",
@@ -308,6 +305,21 @@ def self_sample_chains(
             "return it, so the rows would train bare proofs. Sample through a route that returns `reasoning`."
         )
     return chains, dict(sorted(left_out.items()))
+
+
+def limit_per_prompt(rows: list[dict], per_prompt: int) -> tuple[list[dict], int]:
+    """At most `per_prompt` self-sample rows per round-0 item, its earliest samples first, and how many were left out;
+    every other row stays. Run after the length drop, so a prompt's long pass gives way to one that fits."""
+    kept, taken, over = [], collections.Counter(), 0
+    for row in rows:
+        if row["source"] == SELF_SOURCE:
+            prompt = row["id"].rpartition("#")[0]
+            if taken[prompt] >= per_prompt:
+                over += 1
+                continue
+            taken[prompt] += 1
+        kept.append(row)
+    return kept, over
 
 
 def is_usable_real_pair(record: dict) -> bool:
@@ -586,7 +598,6 @@ def main() -> None:
             read_jsonl(args.self_items),
             [g for path in args.self_generations for g in read_jsonl(path)],
             [v for path in args.self_verdicts for v in read_jsonl(path)],
-            args.self_per_prompt,
         )
         chains += self_chains
     reject_heldout_groups(chains, load_group_lists(args.heldout_groups))
@@ -602,6 +613,8 @@ def main() -> None:
     if args.max_length:
         fits = [lengths[row["id"]] for row in rows]
         rows, measured["dropped_over_max_length"] = drop_overlong(rows, fits, args.max_length)
+    if args.self_items:
+        rows, left_out[SELF_SOURCE]["over the per-prompt limit"] = limit_per_prompt(rows, args.self_per_prompt)
     if args.cap:
         rows = sample_capped(rows, dict(args.cap), args.seed)
         measured["caps"] = dict(args.cap)

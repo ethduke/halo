@@ -18,6 +18,7 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     drop_overlong,
     edit_sentence,
     error_head,
+    limit_per_prompt,
     mutant_chains,
     real_chains,
     reject_duplicate_ids,
@@ -246,7 +247,7 @@ ITEM = {**CHAIN[0], "id": "r0-0001", "group": "mutant:mo:1", "error_type": "tme"
 PASS = {"content": f"Use norm_num.\n```lean\n{HEADER}  norm_num\n```", "finish_reason": "stop"}
 
 
-def _self_samples(per_prompt: int = 1):
+def _self_samples():
     generations = [
         {**PASS, "id": "r0-0001#0", "reasoning": "<|message_model|><|content_thinking|>The goal is arithmetic."},
         {**PASS, "id": "r0-0001#1", "reasoning": "Another pass."},
@@ -256,32 +257,40 @@ def _self_samples(per_prompt: int = 1):
     ]
     verdicts = [{"id": f"r0-0001#{i}", "strict_pass": True} for i in range(5)]
     verdicts[3]["cut_off"] = True
-    return self_sample_chains([ITEM], generations, verdicts, per_prompt)
+    return self_sample_chains([ITEM], generations, verdicts)
 
 
 def test_a_self_sample_keeps_mini_s_stripped_reasoning_under_the_eval_group():
     chains, left_out = _self_samples()
-    (chain,) = chains
+    chain = chains[0]
+    assert [c.id for c in chains] == ["self-r0/r0-0001#0", "self-r0/r0-0001#1"]
     assert (chain.source, chain.slice, chain.group) == (SELF_SOURCE, "tme", "mo:1")
-    assert left_out == {
-        "failed or cut off": 1,
-        "over the per-prompt limit": 1,
-        "passed without reasoning": 1,
-        "unchecked or malformed": 1,
-    }
+    assert left_out == {"failed or cut off": 1, "passed without reasoning": 1, "unchecked or malformed": 1}
     final = chain.row()["messages"][-1]
     assert final == {"role": "assistant", "content": PASS["content"], "reasoning_content": "The goal is arithmetic."}
     assert chain.row()["messages"][1]["content"] == first_user_message(ITEM)
     # The sampler's `mutant:` prefix is stripped, so the held-out lists see the eval group.
     with pytest.raises(ValueError, match="held-out groups reached training rows"):
         reject_heldout_groups(chains, frozenset({"mo:1"}))
-    assert len(_self_samples(per_prompt=2)[0]) == 2
     with pytest.raises(ValueError, match="hold no reasoning"):
-        self_sample_chains([ITEM], [{**PASS, "id": "r0-0001#0"}], [{"id": "r0-0001#0", "strict_pass": True}], 1)
+        self_sample_chains([ITEM], [{**PASS, "id": "r0-0001#0"}], [{"id": "r0-0001#0", "strict_pass": True}])
+
+
+def test_the_per_prompt_limit_keeps_a_prompt_s_earliest_rows_that_survived_the_length_drop():
+    rows = [{"id": f"self-r0/r0-0001#{k}", "source": SELF_SOURCE} for k in (1, 2, 3)]
+    rows += [{"id": "self-r0/r0-0002#0", "source": SELF_SOURCE}, {"id": "april/x/y", "source": "april"}]
+    kept, over = limit_per_prompt(rows, 2)
+    assert [row["id"] for row in kept] == [
+        "self-r0/r0-0001#1",
+        "self-r0/r0-0001#2",
+        "self-r0/r0-0002#0",
+        "april/x/y",
+    ]
+    assert over == 1
 
 
 def test_the_reasoning_segment_trains_with_the_answer_at_the_row_s_effort():
-    (chain,) = _self_samples()[0]
+    chain = _self_samples()[0][0]
     (gold,) = real_chains(CHAIN)
     rows = [chain.row(), gold.row()]
     apply_efforts(rows, {SELF_SOURCE: "low", "real-multi_commit": "none"})
