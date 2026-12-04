@@ -98,7 +98,9 @@ models:
     # Not in results/: the per-item files hold the earlier four entries only.
 # The saved answers graded again on 2026-12-04 by the checker at dd12dcb7 of lean-checker (modal_check.py), with no new
 # sampling; the entries above keep the counts of the checker copy they were measured with. Strict and paper-rule
-# passes within 1, 2 and 3 rounds. The items lme-103 and lme-100 now fail as statement_changed for every model.
+# passes within 1, 2 and 3 rounds. Not final: the checker's author reports the statement_changed failures of lme-103
+# (four models, round 1) and lme-100 (inkling2-mini-hf round 2, inkling2-mini-hf-low round 1) as false, from a
+# header that prints `_root_.` before a name, so those strict counts are low by one or two until a fixed checker.
 regrade_dd12dcb7:
   gpt-oss-20b: {strict: [24, 47, 60], paper_rule: [27, 53, 67]}
   qwen3-4b: {strict: [6], paper_rule: [7]}
