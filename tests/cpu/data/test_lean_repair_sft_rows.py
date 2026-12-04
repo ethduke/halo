@@ -4,6 +4,8 @@ a failed attempt and the eval's feedback per extra round) and, under Inkling 2's
 `train_on_last_assistant_only`, train only the closing passing reply, its reasoning segment included."""
 
 import collections
+import gzip
+import json
 import re
 
 import pytest
@@ -16,10 +18,12 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     april_chains,
     axiom_port_chains,
     drop_heldout_repos,
+    drop_heldout_statements,
     drop_overlong,
     edit_sentence,
     error_head,
     limit_per_prompt,
+    load_heldout_statements,
     mutant_chains,
     real_chains,
     reject_duplicate_ids,
@@ -357,6 +361,27 @@ def test_an_axiom_port_fix_trains_once_and_only_where_it_changes_the_proof():
     assert drop_heldout_repos(chains, frozenset({"other/repo"})) == (chains, {})
     with pytest.raises(ValueError, match="held-out declaration"):
         axiom_port_chains([_broken(0, split="test")], fixes[:1])
+
+
+def test_a_held_out_theorem_is_dropped_under_any_name_and_spacing(tmp_path):
+    held = "import Mathlib\n\ntheorem OMA.solution {a b : ℕ} (h : a ≤ b) :\n    a + 0 ≤ b := by\n  simpa using h"
+    term_mode = "theorem helper : True := trivial\n"
+    items = tmp_path / "eval.jsonl.gz"
+    with gzip.open(items, "wt") as out:
+        out.write(json.dumps({"id": "0", "theorem": "OMA.solution", "correct_proof": term_mode + held}) + "\n")
+    statements = load_heldout_statements([items])
+    assert statements == {"{a b : ℕ} (h : a ≤ b) : a + 0 ≤ b"}
+    scraped = {
+        **CHAIN[0],
+        "incorrect_proof": "/- doc -/\nlemma le_add_zero' {a b : ℕ}  (h : a ≤ b) : a + 0 ≤ b := by\n  omega",
+    }
+    (copied,) = real_chains([scraped, {**CHAIN[1], "incorrect_proof": scraped["incorrect_proof"]}])
+    (other,) = mutant_chains([{**CHAIN[1], "kind": "mutant", "verdict": "kept", "error_type": "tme"}])
+    assert drop_heldout_statements([copied, other], statements) == ([other], {"real-multi_commit": 1})
+    missing = tmp_path / "missing.jsonl"
+    missing.write_text(json.dumps({"id": "1", "theorem": "OMA.solution", "correct_proof": term_mode}) + "\n")
+    with pytest.raises(ValueError, match="no single statement"):
+        load_heldout_statements([missing])
 
 
 def test_a_single_shot_row_states_the_theorem_and_trains_the_proof():

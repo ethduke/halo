@@ -5,7 +5,7 @@ diagnosis of the last error and the gold proof, or Mini's own reasoning and answ
 (`train_on_last_assistant_only: true`). Every input is read-only; the rows go to `--out`.
 
     python scripts/before_training/lean_repair/build_sft_rows.py --out <dir> --heldout-groups <file>... \
-        [--heldout-repos <file>...] \
+        [--heldout-repos <file>...] [--heldout-items <eval.jsonl.gz>...] \
         --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
         --axiom-port <axiom_port_broken.jsonl> --axiom-fixes <fixes.jsonl>... [--single-shot] \
         --self-items <items.jsonl> --self-generations <file>... --self-verdicts <file>... \
@@ -24,6 +24,7 @@ An axiom-port fix row (`--axiom-fixes`) holds the broken record's `id`, `fixed_p
 import argparse
 import ast
 import collections
+import gzip
 import hashlib
 import json
 import math
@@ -64,6 +65,13 @@ EDIT_LINES = 3
 # Where Lean's message turns to the goal: a hypothesis `h : T`, the turnstile, or a case tag.
 GOAL_LINE = re.compile(r"\A(?:[^\s:`]+(?: [^\s:`]+)* : |⊢|case )")
 UNKNOWN_NAME = re.compile(r"\AUnknown (?:identifier|constant)")
+# A declaration's statement (binders and type, comments blanked, whitespace collapsed) up to its `:= by`.
+LEAN_COMMENT = re.compile(r"/-.*?-/|--[^\n]*", re.DOTALL)
+# A term-mode declaration (`:= term`) has no `:= by`, so a statement stops at the next declaration keyword.
+DECLARATION = re.compile(
+    r"\b(?:theorem|lemma)\s+([^\s:({\[]+)\s*"
+    r"((?:(?!\b(?:theorem|lemma|def|abbrev|instance|example|structure|class|inductive)\b).)*?)\s*:=\s*by\b"
+)
 # Role and content tokens a decoded reply can carry; the template writes its own around the stored text.
 SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
 LENGTH_QUANTILES = (0.5, 0.9, 0.99)
@@ -226,6 +234,43 @@ def drop_heldout_repos(chains: list[RepairChain], repos: frozenset[str]) -> tupl
     return [chain for chain in chains if not (chain.repo and chain.repo.lower() in held)], dict(
         sorted(dropped.items())
     )
+
+
+def _normalized_lean(text: str) -> str:
+    return " ".join(LEAN_COMMENT.sub(" ", text).split())
+
+
+def load_heldout_statements(paths: Iterable[Path]) -> frozenset[str]:
+    """The statement of each held-out eval item's target theorem (its `theorem` field), read only to exclude it.
+    Raises on an item whose target the builder cannot find, as that theorem would go unchecked."""
+    statements = set()
+    for path in paths:
+        with gzip.open(path, "rt") if path.suffix == ".gz" else path.open() as lines:
+            for item in map(json.loads, filter(str.strip, lines)):
+                found = {
+                    statement
+                    for name, statement in DECLARATION.findall(_normalized_lean(item["correct_proof"]))
+                    if name == item["theorem"]
+                }
+                if len(found) != 1:
+                    raise ValueError(
+                        f"Held-out item {item['id']} of {path}: no single statement of {item['theorem']}."
+                    )
+                statements |= found
+    return frozenset(statements)
+
+
+def drop_heldout_statements(chains: list[RepairChain], statements: frozenset[str]) -> tuple[list[RepairChain], dict]:
+    """The chains whose broken proof and answer declare no held-out statement under any name, and per source how
+    many were dropped."""
+    kept, dropped = [], collections.Counter()
+    for chain in chains:
+        text = _normalized_lean(f"{chain.item['incorrect_proof']}\n{chain.answer}")
+        if statements & {statement for _, statement in DECLARATION.findall(text)}:
+            dropped[chain.source] += 1
+        else:
+            kept.append(chain)
+    return kept, dict(sorted(dropped.items()))
 
 
 def reject_duplicate_ids(chains: list[RepairChain]) -> None:
@@ -570,6 +615,9 @@ def main() -> None:
     parser.add_argument(
         "--heldout-repos", type=Path, nargs="+", default=[], help="owner/name lists whose rows are dropped"
     )
+    parser.add_argument(
+        "--heldout-items", type=Path, nargs="+", default=[], help="eval items (.jsonl[.gz]) whose theorems no row uses"
+    )
     parser.add_argument("--real", type=Path, help="real_checked.jsonl of the PR pairs checked on Lean 4.33.1")
     parser.add_argument("--mutants", type=Path, help="the synthetic mutants' kept training rows")
     parser.add_argument("--april", type=Path, help="the APRIL pairs kept by the Lean 4.33.1 recheck")
@@ -617,6 +665,7 @@ def main() -> None:
         chains += self_chains
     reject_heldout_groups(chains, load_group_lists(args.heldout_groups))
     chains, dropped_repos = drop_heldout_repos(chains, load_group_lists(args.heldout_repos))
+    chains, dropped_statements = drop_heldout_statements(chains, load_heldout_statements(args.heldout_items))
     reject_duplicate_ids(chains)
     rows = [chain.row() for chain in chains]
     if args.single_shot:
@@ -624,7 +673,12 @@ def main() -> None:
     apply_efforts(rows, efforts)
 
     # Rows over the cap are dropped before the capped draw, so each cap counts rows that train.
-    measured = {"efforts": efforts, "left_out_by_reason": left_out, "dropped_heldout_repos": dropped_repos}
+    measured = {
+        "efforts": efforts,
+        "left_out_by_reason": left_out,
+        "dropped_heldout_repos": dropped_repos,
+        "dropped_heldout_theorems": dropped_statements,
+    }
     lengths = dict(zip((row["id"] for row in rows), token_lengths(rows, tokenizer), strict=True))
     if args.max_length:
         fits = [lengths[row["id"]] for row in rows]
