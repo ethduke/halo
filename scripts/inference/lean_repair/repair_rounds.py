@@ -141,7 +141,10 @@ def filter_gold(args: argparse.Namespace) -> None:
     items = read_jsonl(args.run / "items.all.jsonl")
     kept = [i for i in items if verdicts.get(i["id"], {}).get("strict_pass")]
     dropped = collections.Counter(
-        f["check"] for i in items if i not in kept for f in verdicts.get(i["id"], {"failures": [{"check": "unchecked"}]})["failures"]
+        f["check"]
+        for i in items
+        if i not in kept
+        for f in verdicts.get(i["id"], {"failures": [{"check": "unchecked"}]})["failures"]
     )
     write_jsonl(args.run / "items.jsonl", kept)
     print(json.dumps({"sampled": len(items), "kept": len(kept), "dropped_by_check": dropped}))
@@ -205,7 +208,9 @@ def score(args: argparse.Namespace) -> None:
             {
                 "round": round_,
                 "requests": len(results),
-                "finish_reasons": collections.Counter(str(g.get("finish_reason", "error")) for g, _ in results.values()),
+                "finish_reasons": collections.Counter(
+                    str(g.get("finish_reason", "error")) for g, _ in results.values()
+                ),
                 "completion_tokens": sum(g.get("completion_tokens") or 0 for g, _ in results.values()),
             }
         )

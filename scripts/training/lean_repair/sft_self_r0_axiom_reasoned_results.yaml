@@ -1,0 +1,13 @@
+# Measured 2026-12-04: modal_sft.py with sft_self_r0_axiom_reasoned.yaml on one Modal B200 (Halo 1.3.0's blackwell
+# image with halo/data/completion_spans.py and halo/data/chat_render.py of this checkout laid over it). Not scored yet.
+training:
+  rows: 4209                      # the file of sft_self_r0_axiom_results.yaml; 4,166 trained, 43 held out
+  steps: 68                       # one pass, 1,081 packed rows
+  train_seconds: 2572.0
+  wall_seconds: 2586.2
+  train_loss: 0.1188              # the mean over the run; 0.06612 with the reasoning outside the trained span
+  peak_gpu_memory_mib: 90753
+  saved: checkpoint-68 with the PEFT adapter
+  trained_tokens: 4226743         # num_unmasked_output_tokens_seen; 3,217,365 with the reasoning outside the span
+# The file's final turns hold 1,012,190 reasoning tokens and 3,240,999 answer tokens, so the 1,009,378 more trained
+# tokens are the reasoning of the self-r0 rows.
