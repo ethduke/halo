@@ -8,6 +8,7 @@ Run from a machine with the Modal client signed in.
         --config scripts/inference/lean_repair/base_rate.yaml --model-key gpt-oss-20b
 """
 
+import http.client
 import json
 import os
 import re
@@ -124,7 +125,8 @@ def _complete(index: int, request: dict, config: dict, base_url: str, api_key: s
             error = f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:2000]}"
             if exc.code != 429 and exc.code < 500:
                 return {"id": request["id"], "error": error}
-        except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:  # a router can cut a long reply short
+        # A router can cut a long reply short: IncompleteRead is an HTTPException, not an OSError.
+        except (urllib.error.URLError, OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             error = f"{type(exc).__name__}: {exc}"
         time.sleep(15 * (attempt + 1))
     else:
