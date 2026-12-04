@@ -15,6 +15,7 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     apply_efforts,
     april_chains,
     axiom_port_chains,
+    drop_heldout_repos,
     drop_overlong,
     edit_sentence,
     error_head,
@@ -351,6 +352,9 @@ def test_an_axiom_port_fix_trains_once_and_only_where_it_changes_the_proof():
         "Lean stops at `simp_arith`: unknown tactic. The fix changes `simp_arith` to `norm_num`.\n\n"
         f"```lean\n{FIXED_DECL}\n```"
     )
+    kept, dropped = drop_heldout_repos([*chains, chain], frozenset({"axiommath/R"}))
+    assert kept == [] and dropped == {"axiommath-port-4.33.1": 3}
+    assert drop_heldout_repos(chains, frozenset({"other/repo"})) == (chains, {})
     with pytest.raises(ValueError, match="held-out declaration"):
         axiom_port_chains([_broken(0, split="test")], fixes[:1])
 

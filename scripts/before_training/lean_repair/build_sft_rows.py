@@ -5,6 +5,7 @@ diagnosis of the last error and the gold proof, or Mini's own reasoning and answ
 (`train_on_last_assistant_only: true`). Every input is read-only; the rows go to `--out`.
 
     python scripts/before_training/lean_repair/build_sft_rows.py --out <dir> --heldout-groups <file>... \
+        [--heldout-repos <file>...] \
         --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
         --axiom-port <axiom_port_broken.jsonl> --axiom-fixes <fixes.jsonl>... [--single-shot] \
         --self-items <items.jsonl> --self-generations <file>... --self-verdicts <file>... \
@@ -89,6 +90,7 @@ class RepairChain:
     answer: str
     attempts: tuple[Attempt, ...] = field(default=())
     reasoning: str | None = None
+    repo: str | None = None
 
     def messages(self) -> list[dict]:
         messages = [
@@ -215,6 +217,15 @@ def reject_heldout_groups(chains: list[RepairChain], heldout: frozenset[str]) ->
             f"{len(leaked)} held-out groups reached training rows ({', '.join(leaked[:5])}): the input was split "
             "against another held-out list; rebuild it from the lists passed to --heldout-groups."
         )
+
+
+def drop_heldout_repos(chains: list[RepairChain], repos: frozenset[str]) -> tuple[list[RepairChain], dict]:
+    """The chains from no held-out repo (owner/name, case ignored), and per source how many were dropped."""
+    held = {repo.lower() for repo in repos}
+    dropped = collections.Counter(chain.source for chain in chains if chain.repo and chain.repo.lower() in held)
+    return [chain for chain in chains if not (chain.repo and chain.repo.lower() in held)], dict(
+        sorted(dropped.items())
+    )
 
 
 def reject_duplicate_ids(chains: list[RepairChain]) -> None:
@@ -407,6 +418,7 @@ def axiom_port_chains(broken: list[dict], fixes: list[dict]) -> tuple[list[Repai
                     source=record["source"],
                     slice="port",
                     group=f"axiom-port:{record['repo']}",
+                    repo=record["repo"],
                     item=item,
                     answer=format_answer(f"{error_sentence(item['error'], item['line_at_error'])} {fix_note}", fix["fixed_proof"]),
                     attempts=tuple(Attempt(a["content"], _stored_verdict(a["verdict"])) for a in fix.get("attempts", ())),
@@ -555,6 +567,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
     parser.add_argument("--heldout-groups", type=Path, nargs="+", required=True, help="group lists no row may use")
+    parser.add_argument(
+        "--heldout-repos", type=Path, nargs="+", default=[], help="owner/name lists whose rows are dropped"
+    )
     parser.add_argument("--real", type=Path, help="real_checked.jsonl of the PR pairs checked on Lean 4.33.1")
     parser.add_argument("--mutants", type=Path, help="the synthetic mutants' kept training rows")
     parser.add_argument("--april", type=Path, help="the APRIL pairs kept by the Lean 4.33.1 recheck")
@@ -601,6 +616,7 @@ def main() -> None:
         )
         chains += self_chains
     reject_heldout_groups(chains, load_group_lists(args.heldout_groups))
+    chains, dropped_repos = drop_heldout_repos(chains, load_group_lists(args.heldout_repos))
     reject_duplicate_ids(chains)
     rows = [chain.row() for chain in chains]
     if args.single_shot:
@@ -608,7 +624,7 @@ def main() -> None:
     apply_efforts(rows, efforts)
 
     # Rows over the cap are dropped before the capped draw, so each cap counts rows that train.
-    measured = {"efforts": efforts, "left_out_by_reason": left_out}
+    measured = {"efforts": efforts, "left_out_by_reason": left_out, "dropped_heldout_repos": dropped_repos}
     lengths = dict(zip((row["id"] for row in rows), token_lengths(rows, tokenizer), strict=True))
     if args.max_length:
         fits = [lengths[row["id"]] for row in rows]
