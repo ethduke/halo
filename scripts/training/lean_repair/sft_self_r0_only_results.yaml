@@ -22,7 +22,15 @@ score:
     by_error_type: {lme: 6/11, mlme: 0/5, thme: 11/26, tme: 10/22}
     load_seconds: 85.7
     generate_seconds: 1631.9
-  untuned: {passed: 28, passed_within_4096_tokens: 23}   # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
+  # The 16 answers cut at 4,096 tokens sampled again with at most 8,192 (one batch, its own seed), the other 48 kept.
+  tuned_cap_8192:
+    resampled: 16
+    resampled_passed: 3           # thme-639, thme-678, tme-78
+    resampled_failures: {does_not_compile: 8, cut_at_max_tokens: 5}
+    passed: 30                    # 27 and those 3
+    wilson95: [35.2, 58.9]
+    generate_seconds: 1903.0
+  untuned: {passed: 28, passed_within_4096_tokens: 23, passed_within_8192_tokens: 27}   # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
   first_adapter: {passed: 26}     # sft_real_mutants_results.yaml
   second_adapter: {passed: 24}    # sft_self_r0_axiom_results.yaml
   third_adapter: {passed: 22}     # sft_self_r0_axiom_reasoned_results.yaml
