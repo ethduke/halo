@@ -1,8 +1,9 @@
 """The verdict on one repaired proof: the paper rule (no error-severity message) and the strict rule on top of it.
 
 Strict adds: no ``sorry``, axioms only from ``ALLOWED_AXIOMS``, the target still a theorem whose elaborated type
-(``pp.all``, binder names and binder kinds included) equals the reference's, and no added axiom, opaque constant,
-meta code, kernel-skipping option or changed definition. Types and axioms are read from Lean, the rest from the text.
+(``pp.all`` with full names, binder names and kinds included) equals the reference's, and no added axiom, opaque
+constant, meta code, kernel-skipping option or changed definition. Types and axioms are read from Lean, the rest from
+the text.
 """
 
 import re
@@ -22,6 +23,9 @@ from scripts.environments.lean.repl_session import ReplResult, ReplSession
 
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 _AXIOMS = re.compile(r"^'(?P<name>.+)' (?:depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)", re.S)
+# Under `pp.fullNames` every name prints in full, so the `_root_.` Lean still adds where an `open` in one header makes
+# a name ambiguous (`_root_.instOfNat` under the default header) names the same constant and is dropped.
+_ROOT_PREFIX = re.compile(r"(?<![\w.'])_root_\.")
 _SORRY_WARNING = re.compile(r"declaration uses ['`]sorry['`]")
 _MESSAGE_CHARS = 4000
 
@@ -75,7 +79,8 @@ def _messages(result: ReplResult, line_offset: int) -> list[dict]:
 
 
 def _probe(session: ReplSession, env: int, target: str, timeout: float) -> Probe:
-    cmd = f"set_option pp.all true in\n#check @_root_.{target}\n#print axioms _root_.{target}"
+    options = "set_option pp.all true in\nset_option pp.fullNames true in\n"
+    cmd = f"{options}#check @_root_.{target}\n#print axioms _root_.{target}"
     result = session.run(cmd, env, timeout)
     if result.status != "ok":
         return Probe(result.status, None, None, result.detail, result.seconds)
@@ -89,7 +94,7 @@ def _probe(session: ReplSession, env: int, target: str, timeout: float) -> Probe
         if match:
             axioms = [a.strip() for a in (match.group("axioms") or "").split(",") if a.strip()]
         elif " : " in data:
-            type_ = data.split(" : ", 1)[1]
+            type_ = _ROOT_PREFIX.sub("", data.split(" : ", 1)[1])
     if errors or type_ is None or axioms is None:
         detail = "; ".join(errors)[:_MESSAGE_CHARS] or "no #check or #print axioms answer"
         return Probe("missing", None, None, detail, result.seconds)

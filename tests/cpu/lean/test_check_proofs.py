@@ -24,6 +24,9 @@ _ROOT = Path(os.environ.get("HALO_TEST_LEAN_ROOT", "")).expanduser()
 REFERENCE = "import Mathlib\n\ntheorem halo_check (n : ℕ) (h : 0 < n) : 0 < n ^ 2 := by\n  positivity\n"
 DECIDE = "import Mathlib\n\ntheorem halo_decide : 2 ^ 10 = 1024 := by\n  norm_num\n"
 WORKBOOK = "theorem halo_workbook : sin 0 + π - π = 0 := by\n  simp\n"
+COPRIME = (
+    "import Mathlib\n\ntheorem halo_coprime (n : ℤ) : IsCoprime (39 * n + 4) (26 * n + 3) := by\n  use -2, 3\n  ring\n"
+)
 DEFINED = "import Mathlib\n\ndef halo_f (n : ℕ) : ℕ := n + 1\n\ntheorem halo_f_one : halo_f 1 = 2 := by\n  decide\n"
 
 # id -> (reference, candidate, expected paper verdict, expected strict failure checks)
@@ -33,6 +36,8 @@ LET_STATEMENT = "import Mathlib\n\ntheorem halo_let : let n := 2\n    0 < n := b
 CASES = {
     "good": (REFERENCE, REFERENCE, True, set()),
     "good_without_imports": (REFERENCE, REFERENCE.removeprefix("import Mathlib\n"), True, set()),
+    # Under the default header's `open`s Lean prints `_root_.instOfNat`; the reference's header opens nothing.
+    "int_numerals_without_imports": (COPRIME, COPRIME.removeprefix("import Mathlib\n"), True, set()),
     # A header-less Workbook file names `sin` and `π` unqualified: only the default header's `open Real` resolves them.
     "workbook_without_imports": (WORKBOOK, WORKBOOK, True, set()),
     # A response cut at the token limit inside its last Lean block: that final draft is graded, not the earlier one.
