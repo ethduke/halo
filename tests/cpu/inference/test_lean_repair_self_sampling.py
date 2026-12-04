@@ -120,8 +120,15 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
         run,
         {"mixed": [True, False, False, False], "solved": [True, True, True, True], "unsolved": [False] * 4},
     )
-    _write(followups / "fu.generations.jsonl", [_answer("unsolved#0.r2", "rfl"), _answer("mixed#1.r2", "bad")])
-    _write(followups / "fu.verdicts.jsonl", [_verdict("unsolved#0.r2", True), _verdict("mixed#1.r2", False)])
+    _write(
+        followups / "fu.generations.jsonl",
+        [_answer("unsolved#0.r2", "rfl"), _answer("mixed#1.r2", "bad"), _answer("solved#0.r2", "rfl")],
+    )
+    # solved#0 passes on the first round, so a second-round pass answering its old feedback must not become a row
+    _write(
+        followups / "fu.verdicts.jsonl",
+        [_verdict("unsolved#0.r2", True), _verdict("mixed#1.r2", False), _verdict("solved#0.r2", True)],
+    )
     self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out))
     groups = _read(out / "grpo_groups.jsonl")
     assert [g["item_id"] for g in groups] == ["mixed"]
@@ -133,6 +140,7 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
     assert summary["first_round"]["passes"] == 5
     assert summary["first_round"]["items_with_no_pass"] == 1
     assert summary["round2"]["no_pass_items_rescued"] == 1
+    assert summary["round2"]["dropped_attempt_now_passes"] == 1
 
 
 if __name__ == "__main__":

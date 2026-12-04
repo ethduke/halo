@@ -17,29 +17,32 @@ excluded_from_prompts:
   - prompts over 8,000 characters of proof, infoview state and error
   - the pilot's groups, from the main run
 checker:
-  first_round: lean-checker dd12dcb7    # k4 answers of both runs
-  followups: lean-checker 1b5d3e5d      # with the statement-comparison fix; about 120 first-round statement_changed fails could differ under it
+  first_round: lean-checker dd12dcb7    # k4 answers of both runs; the 122 rows that failed statement_changed were
+                                        # regraded on 1b5d3e5d and 28 answers became passes (6 pilot, 22 main)
+  followups: lean-checker 1b5d3e5d      # with the statement-comparison fix
 results:                       # ungradable answers (an item's reference failed, or the REPL hit its memory cap) excluded
   items: 2000
   graded_items: 1997
   first_round:
     answers: 11262            # 4 per item, plus 4 more on items with 1 to 3 passes of 4
-    strict_passes: 5952
-    within_8192_tokens: 5293  # prompt plus completion, by the API's token counts
-    items_with_a_pass: 1438
-    items_with_no_pass: 559
-    rows_at_two_per_item: 2618
-    pass_rate_by_type: {april/lme: 0.432, april/mlme: 0.435, april/thme: 0.48, april/tme: 0.578,
+    strict_passes: 5980
+    within_8192_tokens: 5320  # prompt plus completion, by the API's token counts
+    items_with_a_pass: 1447
+    items_with_no_pass: 550
+    rows_at_two_per_item: 2635
+    pass_rate_by_type: {april/lme: 0.441, april/mlme: 0.446, april/thme: 0.48, april/tme: 0.578,
                         mutant/rename: 0.534, mutant/thme: 0.576, mutant/tme: 0.615}
   second_round:               # a failed answer and its Lean feedback, up to 2 distinct per item
     answers: 2358
-    strict_passes: 957
-    within_8192_tokens: 732
-    no_pass_items_rescued: 181
-  grpo_groups: 819            # items whose first-round answers both passed and failed; 817 hold 8 answers, 2 hold 7
+    strict_passes: 943
+    within_8192_tokens: 719
+    no_pass_items_rescued: 173
+    dropped_attempt_now_passes: 14  # answered feedback on an attempt the regrade passed
+  grpo_groups: 823            # items whose first-round answers both passed and failed; 817 hold 8 answers, 2 hold 7,
+                              # and 4 hold 4: the regrade made them mixed after the top-up was sent
   cut_off_passes: 0
 cost_usd:                      # sampling at DeepInfra's list price ($0.075 / $0.30 per M tokens); whether the HF router
   sampling: 22.14              # billed the HF credits or the card was not checked. Includes about 2.6 for a pilot run
-  lean_checks: 8.62            # lost to a Modal preemption before generation was chunked
+  lean_checks: 8.64            # lost to a Modal preemption before generation was chunked
 # The followups as run sent 6 more requests than `self_sampling.py followups` writes today: item r0m-0046 had one
 # answer at the REPL memory cap, which the run counted as a fail and the script now treats as ungradable.
