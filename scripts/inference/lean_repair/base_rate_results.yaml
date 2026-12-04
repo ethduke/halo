@@ -96,3 +96,19 @@ models:
     # 46 items pass at both efforts, 35 only at low, 15 only at the default. One seed each, and no request was
     # refused here: 42 items sampled with another seed than in the default run, which sent refused requests again.
     # Not in results/: the per-item files hold the earlier four entries only.
+# The saved answers graded again on 2026-12-04 by the checker at dd12dcb7 of lean-checker (modal_check.py), with no new
+# sampling; the entries above keep the counts of the checker copy they were measured with. Strict and paper-rule
+# passes within 1, 2 and 3 rounds. The items lme-103 and lme-100 now fail as statement_changed for every model.
+regrade_dd12dcb7:
+  gpt-oss-20b: {strict: [24, 47, 60], paper_rule: [27, 53, 67]}
+  qwen3-4b: {strict: [6], paper_rule: [7]}
+  inkling2-mini: {strict: [11], paper_rule: [11]}
+  inkling2-mini-hf: {strict: [60, 81, 102], paper_rule: [61, 83, 104]}
+  inkling2-mini-hf-low: {strict: [79, 114, 124], paper_rule: [82, 116, 126]}
+  # Apart from those counts, answers that did not finish, per round, and how many of them held text to grade: every
+  # one of those the checker flags cut_off, and none passes.
+  not_finished:
+    gpt-oss-20b: {per_round: [37, 33, 32], with_text: 5}
+    qwen3-4b: {per_round: [24], with_text: 24}
+    inkling2-mini-hf: {per_round: [104, 79, 64], with_text: 8}
+    inkling2-mini-hf-low: {per_round: [10, 11, 9], with_text: 0}
