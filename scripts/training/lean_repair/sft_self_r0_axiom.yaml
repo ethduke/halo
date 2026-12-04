@@ -1,0 +1,13 @@
+# One pass of Halo's one-GPU LoRA recipe for Inkling-2-Mini over 4,209 Lean repair rows (modal_sft.py): gold fixes
+# rendered at thinking effort none, and the base model's own verified answers with their reasoning at effort low.
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overrides:
+  dataset:
+    - /mnt/halo/sft/data/v1b-mutants900/sft_rows.jsonl
+  reasoning_effort_field: reasoning_effort
+  train_on_last_assistant_only: true
+  num_train_epochs: 1.0
+  warmup_steps: 5
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true
