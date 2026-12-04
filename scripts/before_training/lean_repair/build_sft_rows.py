@@ -65,12 +65,12 @@ EDIT_LINES = 3
 # Where Lean's message turns to the goal: a hypothesis `h : T`, the turnstile, or a case tag.
 GOAL_LINE = re.compile(r"\A(?:[^\s:`]+(?: [^\s:`]+)* : |⊢|case )")
 UNKNOWN_NAME = re.compile(r"\AUnknown (?:identifier|constant)")
-# A declaration's statement (binders and type, comments blanked, whitespace collapsed) up to its `:= by`.
+# A declaration's statement (binders and type, comments blanked, whitespace collapsed) up to its first `:=`, in tactic
+# or term mode; a statement never runs past the next declaration keyword.
 LEAN_COMMENT = re.compile(r"/-.*?-/|--[^\n]*", re.DOTALL)
-# A term-mode declaration (`:= term`) has no `:= by`, so a statement stops at the next declaration keyword.
 DECLARATION = re.compile(
     r"\b(?:theorem|lemma)\s+([^\s:({\[]+)\s*"
-    r"((?:(?!\b(?:theorem|lemma|def|abbrev|instance|example|structure|class|inductive)\b).)*?)\s*:=\s*by\b"
+    r"((?:(?!\b(?:theorem|lemma|def|abbrev|instance|example|structure|class|inductive)\b).)*?)\s*:="
 )
 # Role and content tokens a decoded reply can carry; the template writes its own around the stored text.
 SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
