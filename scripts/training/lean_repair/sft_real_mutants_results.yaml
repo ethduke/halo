@@ -7,6 +7,7 @@ training:
   train_loss: 0.07887             # the mean over the run
   peak_gpu_memory_mib: 90893
   saved: checkpoint-54 with the PEFT adapter
+  thinking_effort: 0.9            # the chat template's default: the settings name no effort, and the score below is at low, 0.2
 # The first 64 of the 194 provisional APRIL items (Lean 4.22.0-rc4), round 1, one seed, strict rule.
 score:
   tuned:                          # checkpoint-54, reasoning_effort low, at most 4,096 new tokens, batches of 32
