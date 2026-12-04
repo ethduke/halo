@@ -1,0 +1,14 @@
+# Three passes of Halo's one-GPU LoRA recipe for Inkling-2-Mini over the base model's own 586 verified answers alone,
+# at thinking effort low with the reasoning inside the trained span (`overlay`, as sft_self_r0_axiom_reasoned.yaml).
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overlay: true
+overrides:
+  dataset:
+    - /mnt/halo/sft/data/v2-self-r0-only/sft_rows.jsonl
+  reasoning_effort_field: reasoning_effort
+  train_on_last_assistant_only: true
+  num_train_epochs: 3.0
+  warmup_steps: 5
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true
