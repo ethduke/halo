@@ -1,0 +1,27 @@
+# Measured 2026-12-03: modal_sft.py with sft_real_mutants.yaml on one Modal B200 (Halo 1.3.0's blackwell image),
+# then the adapter scored through modal_generate.py's transformers path and the strict checker.
+training:
+  rows: 749                       # 153 from real pull-request pairs, 596 pilot mutants; 6 over 8,192 tokens were dropped
+  steps: 54                       # three passes, 16 packed rows of 8,192 tokens per step
+  wall_seconds: 2036.4
+  train_loss: 0.07887             # the mean over the run
+  peak_gpu_memory_mib: 90893
+  saved: checkpoint-54 with the PEFT adapter
+# The first 64 of the 194 provisional APRIL items (Lean 4.22.0-rc4), round 1, one seed, strict rule.
+score:
+  tuned:                          # checkpoint-54, reasoning_effort low, at most 4,096 new tokens, batches of 32
+    passed: 26
+    wilson95: [29.5, 52.9]
+    failures: {does_not_compile: 38}
+    cut_at_max_tokens: 0
+    completion_tokens: {mean: 451, median: 256, max: 3064}   # no answer holds any reasoning
+    by_error_type: {lme: 4/11, mlme: 0/5, thme: 11/26, tme: 11/22}
+    generate_seconds: 1140.2
+  untuned:                        # inkling2-mini-hf-low of base_rate_results.yaml: hosted, at most 16,384 new tokens
+    passed: 28
+    passed_within_4096_tokens: 23
+    completion_tokens: {mean: 3130, median: 2438}
+  both_pass: 21
+  tuned_only: 5
+  untuned_only: 7
+# The two sides differ in more than the adapter: the untuned answers came from the hosted provider with other seeds.

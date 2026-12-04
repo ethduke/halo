@@ -200,6 +200,7 @@ def generate_vllm_inkling2(requests: list[dict], config: dict) -> dict:
 def generate_transformers(requests: list[dict], config: dict) -> dict:
     """Answer requests with `model.generate` in the Halo image, for a model no engine serves: left-padded batches,
     one seed per batch, and no new batch once `generate_budget_seconds` have passed, so fewer rows may come back.
+    `config["chat_template_args"]` reaches the chat template (Inkling 2's `reasoning_effort`).
     `config["adapter"]`, a saved PEFT adapter directory on the volume, is loaded onto the model, and the load raises
     unless every saved tensor lands. `content` is the text after the last answer marker and `reasoning` everything
     before it."""
@@ -224,6 +225,7 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
         inputs = tokenizer.apply_chat_template(
             [r["messages"] for r in batch],
             add_generation_prompt=True,
+            **config.get("chat_template_args", {}),
             padding=True,
             return_dict=True,
             return_tensors="pt",
