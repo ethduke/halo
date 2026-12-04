@@ -6,7 +6,7 @@ diagnosis of the last error and the gold proof, or Mini's own reasoning and answ
 
     python scripts/before_training/lean_repair/build_sft_rows.py --out <dir> --heldout-groups <file>... \
         --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
-        --axiom-port <axiom_port_broken.jsonl> [--axiom-repairs <dir>] [--single-shot] \
+        --axiom-port <axiom_port_broken.jsonl> --axiom-fixes <fixes.jsonl>... [--single-shot] \
         --self-items <items.jsonl> --self-generations <file>... --self-verdicts <file>... \
         --tokenizer <dir or Hub id> --effort <source=level>... [--max-length <tokens>] \
         [--cap <source[/slice]=N>]... [--seed <n>]
@@ -15,12 +15,13 @@ Every source needs an `--effort` level (`none`, `low`, ... as the chat template 
 `reasoning_effort` for SFT's `reasoning_effort_field`. A round-0 generation row holds `id` (`<item id>#<sample>`),
 `content`, `reasoning` and `finish_reason`; its verdict holds the same `id`, `strict_pass` and an optional `cut_off`.
 
-An axiom-port repair row (`--axiom-repairs/*.jsonl`) holds the broken record's `id`, `fixed_proof` (the whole
-declaration), `strict_pass`, an optional `note`, and `attempts`: the failed tries before it, oldest first, each
-`{"content": <the reply>, "verdict": <check_proofs.py verdict>}`.
+An axiom-port fix row (`--axiom-fixes`) holds the broken record's `id`, `fixed_proof` (the whole declaration),
+`strict_pass`, `meaning_changed`, and `attempts`: the failed tries before it, oldest first, each
+`{"content": <the reply>, "verdict": <check_proofs.py verdict, or its repr>}`.
 """
 
 import argparse
+import ast
 import collections
 import hashlib
 import json
@@ -358,26 +359,51 @@ def axiom_port_item(record: dict) -> dict:
     }
 
 
-def axiom_port_chains(broken: list[dict], repairs: list[dict]) -> Iterator[RepairChain]:
-    """Each strictly passing repair of a training declaration; a repair of a held-out one raises."""
+def _stored_verdict(verdict: dict | str) -> dict:
+    """A checker verdict as stored: a mapping, or its Python repr where a fixer wrote it as text."""
+    if isinstance(verdict, str):
+        verdict = ast.literal_eval(verdict)
+    if not isinstance(verdict, dict) or "messages" not in verdict or "failures" not in verdict:
+        raise ValueError(f"An attempt's verdict is not a checker verdict: {str(verdict)[:200]}")
+    return verdict
+
+
+def axiom_port_chains(broken: list[dict], fixes: list[dict]) -> tuple[list[RepairChain], dict]:
+    """Each strictly passing fix of a training declaration that keeps its meaning and changes its proof, once per
+    broken and fixed text, with the count of each reason a fix was left out; a fix of a held-out one raises."""
     by_id = {record["id"]: record for record in broken}
-    for repair in repairs:
-        if not repair["strict_pass"]:
-            continue
-        record = by_id[repair["id"]]
+    chains, left_out, seen = [], collections.Counter(), set()
+    for fix in fixes:
+        record = by_id[fix["id"]]
         if record["split"] != "train":
-            raise ValueError(f"A repair of held-out declaration {repair['id']} reached the training rows.")
-        item = axiom_port_item(record)
-        note = f"{error_sentence(item['error'], item['line_at_error'])} {repair.get('note') or PORT_NOTE}"
-        yield RepairChain(
-            id=record["id"],
-            source=record["source"],
-            slice="port",
-            group=f"axiom-port:{record['repo']}",
-            item=item,
-            answer=format_answer(note, repair["fixed_proof"]),
-            attempts=tuple(Attempt(a["content"], a["verdict"]) for a in repair.get("attempts", ())),
-        )
+            raise ValueError(f"A fix of held-out declaration {fix['id']} reached the training rows.")
+        pair = (record["decl_text"].strip(), fix["fixed_proof"].strip())
+        if not fix["strict_pass"]:
+            left_out["not a strict pass"] += 1
+        elif fix.get("meaning_changed"):
+            # A definition it depends on was changed, so the fix proves a different statement.
+            left_out["meaning changed"] += 1
+        elif pair[0] == pair[1]:
+            # Another declaration's fix repaired it; its own text shows nothing to change.
+            left_out["proof unchanged"] += 1
+        elif pair in seen:
+            left_out["repeat of an earlier fix"] += 1
+        else:
+            seen.add(pair)
+            item = axiom_port_item(record)
+            fix_note = edit_sentence(record["decl_text"], fix["fixed_proof"]) or PORT_NOTE
+            chains.append(
+                RepairChain(
+                    id=record["id"],
+                    source=record["source"],
+                    slice="port",
+                    group=f"axiom-port:{record['repo']}",
+                    item=item,
+                    answer=format_answer(f"{error_sentence(item['error'], item['line_at_error'])} {fix_note}", fix["fixed_proof"]),
+                    attempts=tuple(Attempt(a["content"], _stored_verdict(a["verdict"])) for a in fix.get("attempts", ())),
+                )
+            )  # fmt: skip
+    return chains, dict(sorted(left_out.items()))
 
 
 def single_shot_rows(chains: list[RepairChain]) -> list[dict]:
@@ -524,7 +550,7 @@ def main() -> None:
     parser.add_argument("--mutants", type=Path, help="the synthetic mutants' kept training rows")
     parser.add_argument("--april", type=Path, help="the APRIL pairs kept by the Lean 4.33.1 recheck")
     parser.add_argument("--axiom-port", type=Path, help="axiom_port_broken.jsonl")
-    parser.add_argument("--axiom-repairs", type=Path, help="directory of axiom-port repair *.jsonl")
+    parser.add_argument("--axiom-fixes", type=Path, nargs="+", default=[], help="axiom-port fixes.jsonl files")
     parser.add_argument("--single-shot", action="store_true", help="add one statement-to-proof row per OMA target")
     parser.add_argument("--self-items", type=Path, help="round-0 items.jsonl the self-samples answer")
     parser.add_argument("--self-generations", type=Path, nargs="+", default=[], help="round-0 generation files")
@@ -551,12 +577,15 @@ def main() -> None:
         chains += april_chains(read_jsonl(args.april))
     if args.real:
         chains += real_chains(read_jsonl(args.real))
-    if args.axiom_port:
-        repairs = [r for path in sorted(args.axiom_repairs.glob("*.jsonl")) for r in read_jsonl(path)] if args.axiom_repairs else []  # fmt: skip
-        chains += axiom_port_chains(read_jsonl(args.axiom_port), repairs)
+    if bool(args.axiom_port) != bool(args.axiom_fixes):
+        parser.error("--axiom-port and --axiom-fixes go together.")
     left_out = {}
+    if args.axiom_port:
+        fixes = [fix for path in args.axiom_fixes for fix in read_jsonl(path)]
+        port_chains, left_out["axiom-port"] = axiom_port_chains(read_jsonl(args.axiom_port), fixes)
+        chains += port_chains
     if args.self_items:
-        self_chains, left_out = self_sample_chains(
+        self_chains, left_out[SELF_SOURCE] = self_sample_chains(
             read_jsonl(args.self_items),
             [g for path in args.self_generations for g in read_jsonl(path)],
             [v for path in args.self_verdicts for v in read_jsonl(path)],
@@ -571,7 +600,7 @@ def main() -> None:
     apply_efforts(rows, efforts)
 
     # Rows over the cap are dropped before the capped draw, so each cap counts rows that train.
-    measured = {"efforts": efforts, **({"self_samples_left_out": left_out} if args.self_items else {})}
+    measured = {"efforts": efforts, "left_out_by_reason": left_out}
     lengths = dict(zip((row["id"] for row in rows), token_lengths(rows, tokenizer), strict=True))
     if args.max_length:
         fits = [lengths[row["id"]] for row in rows]

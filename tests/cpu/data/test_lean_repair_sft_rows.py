@@ -14,6 +14,7 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     SELF_SOURCE,
     apply_efforts,
     april_chains,
+    axiom_port_chains,
     drop_overlong,
     edit_sentence,
     error_head,
@@ -298,6 +299,50 @@ def test_the_reasoning_segment_trains_with_the_answer_at_the_row_s_effort():
         apply_efforts(rows, {SELF_SOURCE: "low"})
     with pytest.raises(ValueError, match="refuses this level"):
         validate_efforts(tokenizer, {SELF_SOURCE: "0.2"})
+
+
+BROKEN_DECL = "theorem t : 1 + 1 = 2 := by\n  simp_arith"
+FIXED_DECL = "theorem t : 1 + 1 = 2 := by\n  norm_num"
+
+
+def _broken(index: int, split: str = "train") -> dict:
+    return {
+        "id": f"axiom-port/r/F.lean/t@{index}",
+        "source": "axiommath-port-4.33.1",
+        "repo": "AxiomMath/r",
+        "split": split,
+        "decl_text": BROKEN_DECL,
+        "errors": [{"message": "unknown tactic", "decl_line": 2}],
+        "goal_state": None,
+    }
+
+
+def test_an_axiom_port_fix_keeps_its_meaning_and_changes_the_proof():
+    failed = {"severity": "error", "line": 2, "column": 2, "data": "linarith failed"}
+    tried = {
+        "content": "Try linarith.\n\n```lean\ntheorem t : 1 + 1 = 2 := by\n  linarith\n```",
+        "verdict": repr({"messages": [failed], "failures": [{"check": "lean_error"}]}),
+    }
+    fix = {"strict_pass": True, "meaning_changed": False, "fixed_proof": FIXED_DECL, "attempts": [tried]}
+    fixes = [
+        {**fix, "id": _broken(0)["id"]},
+        {**fix, "id": _broken(1)["id"], "attempts": []},
+        {**fix, "id": _broken(2)["id"], "meaning_changed": True},
+        {**fix, "id": _broken(3)["id"], "fixed_proof": BROKEN_DECL},
+    ]
+    chains, left_out = axiom_port_chains([_broken(i) for i in range(4)], fixes)
+    assert left_out == {"meaning changed": 1, "proof unchanged": 1, "repeat of an earlier fix": 1}
+    (chain,) = chains
+    row = chain.row()
+    assert row["rounds"] == 2 and (row["source"], row["group"]) == ("axiommath-port-4.33.1", "axiom-port:AxiomMath/r")
+    # The stored repr verdict feeds the eval's feedback turn like a checked one.
+    assert "linarith failed" in row["messages"][3]["content"]
+    assert row["messages"][-1]["content"] == (
+        "Lean stops at `simp_arith`: unknown tactic. The fix changes `simp_arith` to `norm_num`.\n\n"
+        f"```lean\n{FIXED_DECL}\n```"
+    )
+    with pytest.raises(ValueError, match="held-out declaration"):
+        axiom_port_chains([_broken(0, split="test")], fixes[:1])
 
 
 def test_a_single_shot_row_states_the_theorem_and_trains_the_proof():
