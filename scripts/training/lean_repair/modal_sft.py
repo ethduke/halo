@@ -5,6 +5,7 @@ The job runs the Halo release inside the image, not this checkout. Run from a ma
 """
 
 import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +16,10 @@ import yaml
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 VOLUME_ROOT = "/mnt/halo"
 LOG_TAIL_CHARACTERS = 6000
+OVERLAY_ROOT = "/overlay"
+# Halo 1.3.0 trains only the last segment of a turn the chat template writes in two (reasoning, then answer); these
+# two files of the checkout train the whole turn, and a settings file's `overlay: true` lays them over the image's.
+OVERLAY_FILES = ("halo/data/completion_spans.py", "halo/data/chat_render.py")
 
 app = modal.App("halo-lean-repair-sft")
 volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
@@ -30,15 +35,30 @@ image = (
         }
     )
 )
+if modal.is_local():  # the container holds this file alone, with no checkout around it
+    for overlay_file in OVERLAY_FILES:
+        image = image.add_local_file(
+            Path(__file__).resolve().parents[3] / overlay_file, f"{OVERLAY_ROOT}/{overlay_file}"
+        )
 
 
 # No retries: a run that cannot start must fail once, not hold a GPU in a loop.
 @app.function(image=image, gpu="B200", cpu=16, volumes={VOLUME_ROOT: volume}, timeout=2 * 3600, retries=0)
-def train(run: str, recipe: str, overrides: dict) -> dict:
+def train(run: str, recipe: str, overrides: dict, overlay: bool) -> dict:
     """Train `recipe` (a path inside the image's /workspace) with `overrides` laid over its keys; the checkpoint
-    and the log go to the volume under sft/<run>."""
+    and the log go to the volume under sft/<run>. `overlay` first replaces OVERLAY_FILES in the Halo the image
+    imports."""
     out = Path(VOLUME_ROOT) / "sft" / run
     out.mkdir(parents=True, exist_ok=True)
+    if overlay:
+        # -P keeps the working directory off sys.path, so this is the package the training script imports.
+        package = subprocess.run(
+            ["python", "-P", "-c", "import halo; print(halo.__path__[0])"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        for overlay_file in OVERLAY_FILES:
+            target = Path(package).parent / overlay_file
+            shutil.copyfile(Path(OVERLAY_ROOT) / overlay_file, target)
+            print(f"overlaid {target}", flush=True)
     config = yaml.safe_load((Path("/workspace") / recipe).read_text())
     config.update(overrides, output_dir=str(out / "checkpoints"), report_to="none")
     (out / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
@@ -78,7 +98,9 @@ def train(run: str, recipe: str, overrides: dict) -> dict:
 def main(settings: str, run: str = "") -> None:
     chosen = yaml.safe_load(Path(settings).read_text())
     start = time.monotonic()
-    result = train.remote(run or Path(settings).stem, chosen["recipe"], chosen["overrides"])
+    result = train.remote(
+        run or Path(settings).stem, chosen["recipe"], chosen["overrides"], chosen.get("overlay", False)
+    )
     print(result.pop("log_tail"))
     print(json.dumps({**result, "wall_seconds": round(time.monotonic() - start, 1)}, indent=1))
     if result["returncode"] != 0:

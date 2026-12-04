@@ -1,0 +1,14 @@
+# sft_self_r0_axiom.yaml again with the reasoning of the base model's own answers inside the trained span: Halo 1.3.0
+# leaves it out, and `overlay` takes the two files of this checkout that train a turn written in two segments.
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overlay: true
+overrides:
+  dataset:
+    - /mnt/halo/sft/data/v1b-mutants900/sft_rows.jsonl
+  reasoning_effort_field: reasoning_effort
+  train_on_last_assistant_only: true
+  num_train_epochs: 1.0
+  warmup_steps: 5
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true
