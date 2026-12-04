@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """The Lean repair SFT rows replay the eval's repair conversation in order (system, the broken proof and its error, then
 a failed attempt and the eval's feedback per extra round) and, under Inkling 2's message framing and
-`train_on_last_assistant_only`, train only the closing passing proof."""
+`train_on_last_assistant_only`, train only the closing passing reply, its reasoning segment included."""
 
 import collections
 import re
@@ -11,6 +11,8 @@ import pytest
 from halo.data.collators.padded import DataCollatorForCompletionOnlyLM
 from scripts.before_training.lean_repair.build_sft_rows import (
     REPAIR_NOTE,
+    SELF_SOURCE,
+    apply_efforts,
     april_chains,
     drop_overlong,
     edit_sentence,
@@ -20,8 +22,10 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     reject_duplicate_ids,
     reject_heldout_groups,
     sample_capped,
+    self_sample_chains,
     single_shot_rows,
     token_lengths,
+    validate_efforts,
 )
 from scripts.inference.lean_repair.repair_rounds import SYSTEM_PROMPT, first_user_message
 from tests.common.tiny_models import word_level_tokenizer
@@ -29,11 +33,30 @@ from tests.common.trained_spans import trained_pieces
 
 MARKER = "<|message_model|>"
 TERMINATOR = "<|content_model_end_sampling|>"
-SPECIALS = ["<|message_system|>", "<|message_user|>", MARKER, "<|content_text|>", "<|end_message|>", TERMINATOR]
-# Inkling 2's release template on text-only messages: one framed message per turn, each model turn terminated.
+THINKING = "<|content_thinking|>"
+SPECIALS = [
+    "<|message_system|>",
+    "<|message_user|>",
+    MARKER,
+    "<|content_text|>",
+    THINKING,
+    "<|end_message|>",
+    TERMINATOR,
+]
+# Inkling 2's release template on text messages: the effort line, one framed message per turn, a reply's reasoning as
+# its own model segment closed by <|end_message|> before the answer, each model turn terminated; unknown levels raise.
 INKLING2_TEXT_TEMPLATE = (
     "{%- set role = {'system': '<|message_system|>', 'user': '<|message_user|>', 'assistant': '<|message_model|>'} -%}"
-    "{%- for m in messages -%}{{ role[m.role] }}<|content_text|>{{ m.content }}<|end_message|>"
+    "{%- set levels = {'none': '0', 'low': '0.2'} -%}"
+    "{%- if reasoning_effort is defined and reasoning_effort not in levels -%}"
+    "{{ raise_exception('Unknown reasoning_effort: ' ~ reasoning_effort) }}{%- endif -%}"
+    "{%- if reasoning_effort is defined -%}"
+    "<|message_system|><|content_text|>Thinking effort level: {{ levels[reasoning_effort] }}<|end_message|>"
+    "{%- endif -%}"
+    "{%- for m in messages -%}"
+    "{%- if m.reasoning_content -%}<|message_model|><|content_thinking|>{{ m.reasoning_content }}<|end_message|>"
+    "{%- endif -%}"
+    "{{ role[m.role] }}<|content_text|>{{ m.content }}<|end_message|>"
     "{%- if m.role == 'assistant' -%}<|content_model_end_sampling|>{%- endif -%}{%- endfor -%}"
 )
 STATEMENT = "import Mathlib\n\ntheorem OMA.solution : type_of% @OMA.S_mo_1.main :="
@@ -66,7 +89,7 @@ CHAIN = [_commit(1, "  simp_all", "simp_all made no progress"), _commit(0, "  rf
 
 
 def _tokenizer(rows: list[dict]):
-    text = "".join(m["content"] for row in rows for m in row["messages"])
+    text = "".join(m["content"] + m.get("reasoning_content", "") for row in rows for m in row["messages"])
     tokenizer = word_level_tokenizer(sorted(set(re.findall(r"\w+|[^\w\s]+", text))))
     tokenizer.add_tokens(SPECIALS, special_tokens=True)
     tokenizer.chat_template = INKLING2_TEXT_TEMPLATE
@@ -74,7 +97,8 @@ def _tokenizer(rows: list[dict]):
 
 
 def _trained(row: dict, tokenizer, last_only: bool = True) -> list[str]:
-    ids = tokenizer(tokenizer.apply_chat_template(row["messages"], tokenize=False), add_special_tokens=False)
+    level = {"reasoning_effort": row["reasoning_effort"]} if "reasoning_effort" in row else {}
+    ids = tokenizer(tokenizer.apply_chat_template(row["messages"], tokenize=False, **level), add_special_tokens=False)
     ids = ids["input_ids"]
     collator = DataCollatorForCompletionOnlyLM(
         MARKER,
@@ -193,6 +217,7 @@ def test_rows_over_max_length_are_dropped_whole_and_counted_per_source():
     (multi,) = real_chains(CHAIN)
     (mutant,) = mutant_chains([{**CHAIN[1], "kind": "mutant", "verdict": "kept", "error_type": "tme"}])
     rows = [multi.row(), mutant.row()]
+    apply_efforts(rows, {"real-multi_commit": "none", "oma-mutant": "none"})
     tokenizer = _tokenizer(rows)
     lengths = token_lengths(rows, tokenizer)
     (short, _), (long, _) = sorted(lengths)
@@ -214,6 +239,65 @@ def test_caps_spread_over_groups_and_leave_uncapped_sources_whole():
     assert slices == {"tme": 2, "thme": 1, "repair": 1}
     with pytest.raises(ValueError, match="match no row"):
         sample_capped(rows, {"april": 5}, seed=1)
+
+
+ITEM = {**CHAIN[0], "id": "r0-0001", "group": "mutant:mo:1", "error_type": "tme"}
+PASS = {"content": f"Use norm_num.\n```lean\n{HEADER}  norm_num\n```", "finish_reason": "stop"}
+
+
+def _self_samples(per_prompt: int = 1):
+    generations = [
+        {**PASS, "id": "r0-0001#0", "reasoning": "<|message_model|><|content_thinking|>The goal is arithmetic."},
+        {**PASS, "id": "r0-0001#1", "reasoning": "Another pass."},
+        {**PASS, "id": "r0-0001#2", "reasoning": ""},
+        {**PASS, "id": "r0-0001#3", "reasoning": "Cut."},
+        {**PASS, "id": "r0-0001#4", "reasoning": "Wrong.", "content": "no lean block", "finish_reason": "length"},
+    ]
+    verdicts = [{"id": f"r0-0001#{i}", "strict_pass": True} for i in range(5)]
+    verdicts[3]["cut_off"] = True
+    return self_sample_chains([ITEM], generations, verdicts, per_prompt)
+
+
+def test_a_self_sample_keeps_mini_s_stripped_reasoning_under_the_eval_group():
+    chains, left_out = _self_samples()
+    (chain,) = chains
+    assert (chain.source, chain.slice, chain.group) == (SELF_SOURCE, "tme", "mo:1")
+    assert left_out == {
+        "failed or cut off": 1,
+        "over the per-prompt limit": 1,
+        "passed without reasoning": 1,
+        "unchecked or malformed": 1,
+    }
+    final = chain.row()["messages"][-1]
+    assert final == {"role": "assistant", "content": PASS["content"], "reasoning_content": "The goal is arithmetic."}
+    assert chain.row()["messages"][1]["content"] == first_user_message(ITEM)
+    # The sampler's `mutant:` prefix is stripped, so the held-out lists see the eval group.
+    with pytest.raises(ValueError, match="held-out groups reached training rows"):
+        reject_heldout_groups(chains, frozenset({"mo:1"}))
+    assert len(_self_samples(per_prompt=2)[0]) == 2
+    with pytest.raises(ValueError, match="hold no reasoning"):
+        self_sample_chains([ITEM], [{**PASS, "id": "r0-0001#0"}], [{"id": "r0-0001#0", "strict_pass": True}], 1)
+
+
+def test_the_reasoning_segment_trains_with_the_answer_at_the_row_s_effort():
+    (chain,) = _self_samples()[0]
+    (gold,) = real_chains(CHAIN)
+    rows = [chain.row(), gold.row()]
+    apply_efforts(rows, {SELF_SOURCE: "low", "real-multi_commit": "none"})
+    tokenizer = _tokenizer(rows)
+    for row, line in zip(rows, ("Thinking effort level: 0.2", "Thinking effort level: 0"), strict=True):
+        assert line + "<|end_message|>" in tokenizer.apply_chat_template(
+            row["messages"], tokenize=False, reasoning_effort=row["reasoning_effort"]
+        )
+    # Two model markers open the turn's reasoning and answer; the span runs through both.
+    (trained,) = _trained(rows[0], tokenizer)
+    assert trained == _rendered(tokenizer, rows[0]["messages"][-1])
+    assert trained.split()[:6] == [MARKER, THINKING, "The", "goal", "is", "arithmetic"]
+    assert trained.split().count(MARKER) == 2
+    with pytest.raises(ValueError, match="No --effort level"):
+        apply_efforts(rows, {SELF_SOURCE: "low"})
+    with pytest.raises(ValueError, match="refuses this level"):
+        validate_efforts(tokenizer, {SELF_SOURCE: "0.2"})
 
 
 def test_a_single_shot_row_states_the_theorem_and_trains_the_proof():
