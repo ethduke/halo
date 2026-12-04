@@ -96,17 +96,16 @@ models:
     # 46 items pass at both efforts, 35 only at low, 15 only at the default. One seed each, and no request was
     # refused here: 42 items sampled with another seed than in the default run, which sent refused requests again.
     # Not in results/: the per-item files hold the earlier four entries only.
-# The saved answers graded again on 2026-12-04 by the checker at dd12dcb7 of lean-checker (modal_check.py), with no new
+# The saved answers graded again on 2026-12-04 by the checker at 1b5d3e5d of lean-checker (modal_check.py), with no new
 # sampling; the entries above keep the counts of the checker copy they were measured with. Strict and paper-rule
-# passes within 1, 2 and 3 rounds. Not final: the checker's author reports the statement_changed failures of lme-103
-# (four models, round 1) and lme-100 (inkling2-mini-hf round 2, inkling2-mini-hf-low round 1) as false, from a
-# header that prints `_root_.` before a name, so those strict counts are low by one or two until a fixed checker.
-regrade_dd12dcb7:
-  gpt-oss-20b: {strict: [24, 47, 60], paper_rule: [27, 53, 67]}
-  qwen3-4b: {strict: [6], paper_rule: [7]}
+# passes within 1, 2 and 3 rounds. Against those entries two verdicts differ: gpt-oss-20b's round-2 answer to mlme-33
+# now passes both rules, and inkling2-mini-hf-low's round-3 answer to tme-366 no longer passes the paper rule.
+regrade_1b5d3e5d:
+  gpt-oss-20b: {strict: [25, 48, 61], paper_rule: [27, 53, 67]}
+  qwen3-4b: {strict: [7], paper_rule: [7]}
   inkling2-mini: {strict: [11], paper_rule: [11]}
-  inkling2-mini-hf: {strict: [60, 81, 102], paper_rule: [61, 83, 104]}
-  inkling2-mini-hf-low: {strict: [79, 114, 124], paper_rule: [82, 116, 126]}
+  inkling2-mini-hf: {strict: [61, 83, 104], paper_rule: [61, 83, 104]}
+  inkling2-mini-hf-low: {strict: [81, 116, 126], paper_rule: [82, 116, 126]}
   # Apart from those counts, answers that did not finish, per round, and how many of them held text to grade: every
   # one of those the checker flags cut_off, and none passes.
   not_finished:
