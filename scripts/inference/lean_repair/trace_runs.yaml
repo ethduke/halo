@@ -10,3 +10,9 @@ runs:
     entry: inkling2-mini-low
     max_tokens: 4096
     adapter: checkpoint-54 of sft_real_mutants.yaml (LoRA, 749 training rows)
+  inkling2-mini-sft2-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: >-
+      checkpoint-68 of sft_self_r0_axiom.yaml (LoRA, 4,209 training rows; the reasoning of its rows was left out
+      of the loss by mistake)
