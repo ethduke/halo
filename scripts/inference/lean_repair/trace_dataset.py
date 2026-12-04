@@ -2,7 +2,8 @@
 sent, the model's reasoning and answer, the checker's verdict and the feedback it led to, plus a per-item outcome
 table and the items. It reads a run directory of repair_rounds.py and writes outside the repository.
 
-    python trace_dataset.py --run <run dir> --config base_rate.yaml --results base_rate_results.yaml --out <dir>
+    python trace_dataset.py --run <run dir> --config base_rate.yaml --runs trace_runs.yaml \
+        --results base_rate_results.yaml --out <dir>
 """
 
 import argparse
@@ -22,6 +23,7 @@ ATTEMPT_SCHEMA = pa.schema(
         ("model", pa.string()),
         ("serving", pa.string()),
         ("provider", pa.string()),
+        ("adapter", pa.string()),
         ("request_options", pa.string()),
         ("temperature", pa.float64()),
         ("top_p", pa.float64()),
@@ -83,17 +85,18 @@ def rate_limited_ids(run: Run, round_: int) -> set[str]:
     return {g["id"] for g in read_jsonl(path) if "error" in g} if path.exists() else set()
 
 
-def attempt_rows(key: str, run: Run, config: dict) -> list[dict]:
+def attempt_rows(key: str, run: Run, config: dict, launch: dict) -> list[dict]:
     """One row per request of every scored round; raises if a stored request differs from the history rebuilt here."""
-    entry = config["models"][key]
+    entry = config["models"][launch["entry"]]
     model, _, provider = entry["model"].partition(":")
     fixed = {
         "run": key,
         "model": model,
         "serving": entry["server"],
         "provider": provider or None,
-        "request_options": json.dumps(entry.get("request", {}), sort_keys=True),
-        **{k: config[k] for k in ("temperature", "top_p", "max_tokens")},
+        "adapter": launch.get("adapter"),
+        "request_options": json.dumps(entry.get("request") or entry.get("chat_template_args", {}), sort_keys=True),
+        **{k: launch.get(k, config[k]) for k in ("temperature", "top_p", "max_tokens")},
     }
     rows = []
     feedback_of: dict[str, str] = {}
@@ -165,14 +168,14 @@ def outcome_rows(attempts: list[dict]) -> list[dict]:
     return rows
 
 
-def verify_against_results(key: str, outcomes: list[dict], measured: dict) -> None:
-    """Raise unless the rows reproduce the recorded strict pass counts of the run."""
+def verify_against_record(key: str, outcomes: list[dict], measured: dict) -> None:
+    """Raise unless the rows reproduce the strict pass counts of `measured`, a run's report or its recorded results."""
     for within, expected in measured["strict"].items():
         limit = int(within.removeprefix("within_"))
         passed = sum(o["solved_round"] is not None and o["solved_round"] <= limit for o in outcomes)
         if passed != expected["passed"] or len(outcomes) != measured["items"]:
             raise ValueError(
-                f"{key} {within}: {passed} of {len(outcomes)} rows pass, the results record "
+                f"{key} {within}: {passed} of {len(outcomes)} rows pass, the record holds "
                 f"{expected['passed']} of {measured['items']}"
             )
 
@@ -186,6 +189,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--run", type=Path, required=True, help="directory holding one run directory per model")
     parser.add_argument("--config", type=Path, required=True, help="base_rate.yaml of the run")
+    parser.add_argument("--runs", type=Path, required=True, help="trace_runs.yaml naming the run directories")
     parser.add_argument("--results", type=Path, required=True, help="base_rate_results.yaml the rows must reproduce")
     parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
     args = parser.parse_args()
@@ -193,11 +197,13 @@ def main() -> None:
     measured = yaml.safe_load(args.results.read_text())["models"]
     stats: dict = {"attempts": {}, "strict_passed_within": {}}
     all_outcomes = []
-    for key in measured:
+    for key, launch in yaml.safe_load(args.runs.read_text())["runs"].items():
         run = Run(args.run / key)
-        attempts = attempt_rows(key, run, config)
+        attempts = attempt_rows(key, run, config, launch)
         outcomes = outcome_rows(attempts)
-        verify_against_results(key, outcomes, measured[key])
+        verify_against_record(key, outcomes, json.loads((run.directory / "report.json").read_text()))
+        if key in measured:
+            verify_against_record(key, outcomes, measured[key])
         write_parquet(args.out / "attempts" / f"{key}.parquet", attempts, ATTEMPT_SCHEMA)
         all_outcomes += outcomes
         by_round = collections.Counter(a["round"] for a in attempts)
