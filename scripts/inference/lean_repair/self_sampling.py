@@ -229,11 +229,16 @@ def consolidate(args: argparse.Namespace) -> None:
         }
 
     first_passes = [answer_row(a) for i in sorted(first) for a, ok in first[i] if ok]
-    second_passes = []
+    second_passes, false_feedback = [], 0
     for item_id in sorted(second):
         for answer_id, ok in second[item_id]:
             if ok:
                 attempt = answer_id.removesuffix(".r2")
+                # A regrade can pass the attempt the second round answered: its feedback then named a fault the
+                # proof did not have, so the row would teach a fix for nothing.
+                if _graded(generations[attempt], verdicts.get(attempt)):
+                    false_feedback += 1
+                    continue
                 second_passes.append(
                     {
                         **answer_row(answer_id),
@@ -280,6 +285,7 @@ def consolidate(args: argparse.Namespace) -> None:
             "passes": len(second_passes),
             "fit_token_cap": sum(p["fits_token_cap"] for p in second_passes),
             "no_pass_items_rescued": len({p["item_id"] for p in second_passes} & no_pass),
+            "dropped_attempt_now_passes": false_feedback,
         },
         "grpo_groups": len(groups),
         "first_round_pass_rate_by_type": {t: round(p / n, 3) for t, (p, n) in sorted(by_type.items())},
