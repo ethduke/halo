@@ -8,7 +8,7 @@ diagnosis of the last error and the gold proof, or Mini's own reasoning and answ
         [--heldout-repos <file>...] [--heldout-items <eval.jsonl.gz>...] \
         --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
         --axiom-port <axiom_port_broken.jsonl> --axiom-fixes <fixes.jsonl>... [--single-shot] \
-        --self-items <items.jsonl> --self-generations <file>... --self-verdicts <file>... \
+        --self-items <items.jsonl>... (--self-generations <file>... --self-verdicts <file>... | --self-passes <file>...) \
         --tokenizer <dir or Hub id> --effort <source=level>... [--max-length <tokens>] \
         [--cap <source[/slice]=N>]... [--seed <n>]
 
@@ -325,42 +325,53 @@ def eval_group(group: str) -> str:
     return group
 
 
+def self_pass_chains(items: list[dict], passes: list[dict]) -> tuple[list[RepairChain], dict]:
+    """Mini's own checked passes (`id` `<item id>#<sample>`, `content`, `reasoning`) that carry reasoning, in sample
+    order, and how many were left out without it. Raises when none carries reasoning."""
+    by_item = {item["id"]: item for item in items}
+    chains, left_out = [], collections.Counter()
+    for generation in sorted(passes, key=lambda generation: generation["id"]):
+        item = by_item[generation["id"].partition("#")[0]]
+        reasoning = SPECIAL_TOKEN.sub("", generation.get("reasoning") or "").strip()
+        if not reasoning:
+            left_out["passed without reasoning"] += 1
+            continue
+        chains.append(
+            RepairChain(
+                id=f"{SELF_SOURCE}/{generation['id']}",
+                source=SELF_SOURCE,
+                slice=item["error_type"],
+                group=eval_group(item["group"]),
+                item=eval_item(item),
+                answer=SPECIAL_TOKEN.sub("", generation["content"]).strip(),
+                reasoning=reasoning,
+            )
+        )
+    if passes and not chains:
+        raise ValueError(
+            f"All {len(passes)} passing self-samples hold no reasoning: the provider did not return it, so the rows "
+            "would train bare proofs. Sample through a route that returns `reasoning`."
+        )
+    return chains, dict(left_out)
+
+
 def self_sample_chains(
     items: list[dict], generations: list[dict], verdicts: list[dict]
 ) -> tuple[list[RepairChain], dict]:
-    """Mini's own strictly passing, complete first-round replies with their reasoning, in sample order, and the count
-    of each reason a reply was left out. Raises when no passing reply carries reasoning."""
-    by_item = {item["id"]: item for item in items}
+    """The chains of `self_pass_chains` over Mini's strictly passing, complete first-round replies, and the count of
+    each reason a reply was left out."""
     verdict_by_id = {verdict["id"]: verdict for verdict in verdicts}
-    chains, left_out = [], collections.Counter()
-    for generation in sorted(generations, key=lambda generation: generation["id"]):
-        item = by_item[generation["id"].partition("#")[0]]
+    passes, left_out = [], collections.Counter()
+    for generation in generations:
         verdict = verdict_by_id.get(generation["id"])
-        reasoning = SPECIAL_TOKEN.sub("", generation.get("reasoning") or "").strip()
         if verdict is None or is_malformed(generation):
             left_out["unchecked or malformed"] += 1
         elif not verdict["strict_pass"] or verdict.get("cut_off"):
             left_out["failed or cut off"] += 1
-        elif not reasoning:
-            left_out["passed without reasoning"] += 1
         else:
-            chains.append(
-                RepairChain(
-                    id=f"{SELF_SOURCE}/{generation['id']}",
-                    source=SELF_SOURCE,
-                    slice=item["error_type"],
-                    group=eval_group(item["group"]),
-                    item=eval_item(item),
-                    answer=SPECIAL_TOKEN.sub("", generation["content"]).strip(),
-                    reasoning=reasoning,
-                )
-            )
-    if left_out["passed without reasoning"] and not chains:
-        raise ValueError(
-            f"All {left_out['passed without reasoning']} passing self-samples hold no reasoning: the provider did not "
-            "return it, so the rows would train bare proofs. Sample through a route that returns `reasoning`."
-        )
-    return chains, dict(sorted(left_out.items()))
+            passes.append(generation)
+    chains, without_reasoning = self_pass_chains(items, passes)
+    return chains, dict(sorted((left_out + collections.Counter(without_reasoning)).items()))
 
 
 def limit_per_prompt(rows: list[dict], per_prompt: int) -> tuple[list[dict], int]:
@@ -624,7 +635,10 @@ def main() -> None:
     parser.add_argument("--axiom-port", type=Path, help="axiom_port_broken.jsonl")
     parser.add_argument("--axiom-fixes", type=Path, nargs="+", default=[], help="axiom-port fixes.jsonl files")
     parser.add_argument("--single-shot", action="store_true", help="add one statement-to-proof row per OMA target")
-    parser.add_argument("--self-items", type=Path, help="round-0 items.jsonl the self-samples answer")
+    parser.add_argument("--self-items", type=Path, nargs="+", default=[], help="round-0 items the self-samples answer")
+    parser.add_argument(
+        "--self-passes", type=Path, nargs="+", default=[], help="round-0 checked passes, as an alternative"
+    )
     parser.add_argument("--self-generations", type=Path, nargs="+", default=[], help="round-0 generation files")
     parser.add_argument("--self-verdicts", type=Path, nargs="+", default=[], help="their checker verdict files")
     parser.add_argument("--self-per-prompt", type=int, default=2, help="at most this many passes per round-0 item")
@@ -636,8 +650,10 @@ def main() -> None:
     parser.add_argument("--cap", type=_cap, action="append", default=[], help="source[/slice]=N, at most N such rows")
     parser.add_argument("--seed", type=int, default=0, help="seed of the capped draw")
     args = parser.parse_args()
-    if bool(args.self_items) != bool(args.self_generations) or bool(args.self_generations) != bool(args.self_verdicts):
-        parser.error("--self-items, --self-generations and --self-verdicts go together.")
+    if bool(args.self_generations) != bool(args.self_verdicts) or bool(args.self_items) != bool(
+        args.self_generations or args.self_passes
+    ):
+        parser.error("--self-items takes --self-generations with --self-verdicts, or --self-passes.")
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
     efforts = dict(args.effort)
     validate_efforts(tokenizer, efforts)
@@ -657,11 +673,16 @@ def main() -> None:
         port_chains, left_out["axiom-port"] = axiom_port_chains(read_jsonl(args.axiom_port), fixes)
         chains += port_chains
     if args.self_items:
-        self_chains, left_out[SELF_SOURCE] = self_sample_chains(
-            read_jsonl(args.self_items),
-            [g for path in args.self_generations for g in read_jsonl(path)],
-            [v for path in args.self_verdicts for v in read_jsonl(path)],
-        )
+        items = [item for path in args.self_items for item in read_jsonl(path)]
+        if args.self_passes:
+            passes = [generation for path in args.self_passes for generation in read_jsonl(path)]
+            self_chains, left_out[SELF_SOURCE] = self_pass_chains(items, passes)
+        else:
+            self_chains, left_out[SELF_SOURCE] = self_sample_chains(
+                items,
+                [g for path in args.self_generations for g in read_jsonl(path)],
+                [v for path in args.self_verdicts for v in read_jsonl(path)],
+            )
         chains += self_chains
     reject_heldout_groups(chains, load_group_lists(args.heldout_groups))
     chains, dropped_repos = drop_heldout_repos(chains, load_group_lists(args.heldout_repos))

@@ -29,6 +29,7 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     reject_duplicate_ids,
     reject_heldout_groups,
     sample_capped,
+    self_pass_chains,
     self_sample_chains,
     single_shot_rows,
     token_lengths,
@@ -279,6 +280,17 @@ def test_a_self_sample_keeps_mini_s_stripped_reasoning_under_the_eval_group():
         reject_heldout_groups(chains, frozenset({"mo:1"}))
     with pytest.raises(ValueError, match="hold no reasoning"):
         self_sample_chains([ITEM], [{**PASS, "id": "r0-0001#0"}], [{"id": "r0-0001#0", "strict_pass": True}])
+
+
+def test_a_checked_passes_file_builds_the_same_rows_as_generations_and_verdicts():
+    checked = [{"id": "r0-0001#1", "content": PASS["content"], "reasoning": "Another pass."}]
+    checked.append(
+        {"id": "r0-0001#0", "content": PASS["content"], "reasoning": "<|content_thinking|>The goal is arithmetic."}
+    )
+    checked.append({"id": "r0-0001#2", "content": PASS["content"], "reasoning": ""})
+    chains, left_out = self_pass_chains([ITEM], checked)
+    assert [chain.row() for chain in chains] == [chain.row() for chain in _self_samples()[0]]
+    assert left_out == {"passed without reasoning": 1}
 
 
 def test_the_per_prompt_limit_keeps_a_prompt_s_earliest_rows_that_survived_the_length_drop():
