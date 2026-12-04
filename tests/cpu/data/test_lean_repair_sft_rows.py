@@ -3,6 +3,7 @@
 a failed attempt and the eval's feedback per extra round) and, under Inkling 2's message framing and
 `train_on_last_assistant_only`, train only the closing passing proof."""
 
+import collections
 import re
 
 import pytest
@@ -12,10 +13,13 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     REPAIR_NOTE,
     april_chains,
     drop_overlong,
+    edit_sentence,
+    error_head,
     mutant_chains,
     real_chains,
     reject_duplicate_ids,
     reject_heldout_groups,
+    sample_capped,
     single_shot_rows,
     token_lengths,
 )
@@ -99,7 +103,11 @@ def test_a_multi_commit_pr_replays_eval_round_two():
     assert "simp_all" in attempt and "norm_num" not in attempt
     assert feedback.startswith("Your corrected file was checked and is not accepted.")
     assert "Lean error at line 4, column 2:\nsimp_all made no progress" in feedback
-    assert answer.endswith(f"```lean\n{HEADER}  norm_num\n```")
+    # The answer diagnoses the latest error, the one the feedback turn shows, then gives the merged proof.
+    assert answer == (
+        "Lean stops at `simp_all`: simp_all made no progress. The fix changes `simp_all` to `norm_num`.\n\n"
+        f"```lean\n{HEADER}  norm_num\n```"
+    )
     assert (row["source"], row["slice"], row["group"]) == ("real-multi_commit", "repair", "mo:1")
 
 
@@ -126,9 +134,30 @@ def test_a_mutant_is_eval_round_one():
     row = chain.row()
     assert [m["role"] for m in row["messages"]] == ["system", "user", "assistant"] and row["rounds"] == 1
     assert row["messages"][1]["content"] == first_user_message(mutant)
-    assert row["messages"][2]["content"].startswith("The step fails with `simp`; it goes through with `norm_num`.")
+    assert row["messages"][2]["content"].startswith(
+        "Lean stops at `simp`: simp made no progress. The step fails with `simp`; it goes through with `norm_num`."
+    )
     tokenizer = _tokenizer([row])
     assert _trained(row, tokenizer) == [_rendered(tokenizer, row["messages"][2])]
+    renamed, still_resolves = mutant_chains(
+        [{**mutant, "error_type": "rename", "error": "Unknown identifier `simp`"}, {**mutant, "error_type": "rename"}]
+    )
+    assert "`simp` is not a name in this Mathlib; it is `norm_num`." in renamed.answer
+    # A renamed name Lean still resolves fails another way, so its answer says only which name goes through.
+    assert "The step fails with `simp`; it goes through with `norm_num`." in still_resolves.answer
+
+
+def test_the_diagnosis_reads_lean_s_wrapped_message_up_to_the_goal():
+    error = "Application type mismatch: The argument\n  two\nhas type\n  Nat\nh : 1 = 1\n⊢ Even 2"
+    assert error_head(error) == "Application type mismatch: The argument `two` has type `Nat`"
+    assert error_head("unsolved goals\nx : ℕ\n⊢ x = x") == "unsolved goals"
+
+
+def test_a_fix_wider_than_one_small_edit_gets_no_edit_sentence():
+    assert edit_sentence("a\nb\nc", "a\nB\nc") == "The fix changes `b` to `B`."
+    assert edit_sentence("a\nc", "a\nb\nc") == "The fix adds `b`."
+    assert edit_sentence("a\nb\nc\nd", "A\nb\nc\nD") is None
+    assert edit_sentence("a\nb", "a\nx `y`") is None
 
 
 def test_april_pairs_group_by_source_theorem_and_train_the_fix():
@@ -149,10 +178,12 @@ def test_april_pairs_group_by_source_theorem_and_train_the_fix():
     assert [chain.group for chain in chains] == ["april:" + "ab" * 8] * 2
     no_names, named = (chain.row() for chain in chains)
     assert no_names["messages"][1]["content"] == first_user_message(pair)
-    assert no_names["messages"][2]["content"].startswith(REPAIR_NOTE)
-    assert named["messages"][2]["content"].startswith(
-        "The step fails with `add_comm`; it goes through with `mul_comm`."
+    assert no_names["messages"][2]["content"].startswith(
+        "Lean stops at `ring`: ring failed. The fix changes `ring` to `norm_num`."
     )
+    assert "The step fails with `add_comm`; it goes through with `mul_comm`." in named["messages"][2]["content"]
+    (wide,) = april_chains([{**pair, "correct_proof": "  norm_num\n" + HEADER + "  norm_num"}])
+    assert f". {REPAIR_NOTE}\n" in wide.answer
     reject_duplicate_ids(chains)
     with pytest.raises(ValueError, match="row ids repeat"):
         reject_duplicate_ids([*chains, chains[0]])
@@ -172,11 +203,24 @@ def test_rows_over_max_length_are_dropped_whole_and_counted_per_source():
     assert drop_overlong(rows, lengths, long) == (rows, {})
 
 
+def test_caps_spread_over_groups_and_leave_uncapped_sources_whole():
+    rows = [{"id": f"{g}{i}", "source": "m", "slice": "tme", "group": g} for g in "abc" for i in range(3)]
+    rows += [{"id": "r", "source": "real", "slice": "repair", "group": "r"}]
+    capped = sample_capped(rows, {"m/tme": 3}, seed=1)
+    assert sorted(row["group"] for row in capped if row["source"] == "m") == ["a", "b", "c"]
+    assert [row["id"] for row in capped if row["source"] == "real"] == ["r"]
+    rows += [{"id": f"d{i}", "source": "m", "slice": "thme", "group": "d"} for i in range(2)]
+    slices = collections.Counter(row["slice"] for row in sample_capped(rows, {"m/tme": 2, "m": 1}, seed=1))
+    assert slices == {"tme": 2, "thme": 1, "repair": 1}
+    with pytest.raises(ValueError, match="match no row"):
+        sample_capped(rows, {"april": 5}, seed=1)
+
+
 def test_a_single_shot_row_states_the_theorem_and_trains_the_proof():
     (chain,) = real_chains(CHAIN)
     (row,) = single_shot_rows([chain, chain])
     assert row["messages"][1]["content"].endswith(f"```lean\n{STATEMENT} by\n  sorry\n```")
-    assert row["messages"][2]["content"] == chain.answer
+    assert row["messages"][2]["content"] == f"```lean\n{HEADER}  norm_num\n```"
 
 
 def test_heldout_groups_and_unusable_pairs_stay_out():

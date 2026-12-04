@@ -1,12 +1,14 @@
 """Build Halo SFT chat rows for Lean 4.33.1 proof repair in the conversation the eval's repair loop sends
 (`scripts/inference/lean_repair/repair_rounds.py`): its system prompt, its first message (the broken proof and its Lean
-error), then one masked failed attempt and the eval's feedback per extra round, closed by the passing proof, which is
-the only turn a run trains (`train_on_last_assistant_only: true`). Every input is read-only; the rows go to `--out`.
+error), then one masked failed attempt and the eval's feedback per extra round, closed by a short diagnosis of the last
+error and the passing proof, the only turn a run trains (`train_on_last_assistant_only: true`). Every input is
+read-only; the rows go to `--out`.
 
     python scripts/before_training/lean_repair/build_sft_rows.py --out <dir> --heldout-groups <file>... \
         --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
-        --axiom-port <axiom_port_broken.jsonl> [--axiom-repairs <dir>] [--single-shot]
-        [--tokenizer <dir or Hub id> [--max-length <tokens>]]
+        --axiom-port <axiom_port_broken.jsonl> [--axiom-repairs <dir>] [--single-shot] \
+        [--tokenizer <dir or Hub id> [--max-length <tokens>]] \
+        [--cap <source[/slice]=N>]... [--seed <n>]
 
 An axiom-port repair row (`--axiom-repairs/*.jsonl`) holds the broken record's `id`, `fixed_proof` (the whole
 declaration), `strict_pass`, an optional `note`, and `attempts`: the failed tries before it, oldest first, each
@@ -18,9 +20,11 @@ import collections
 import hashlib
 import json
 import math
+import random
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from transformers import AutoTokenizer
@@ -42,6 +46,14 @@ REWRITE_NOTE = "The broken proof's approach does not go through on Lean 4.33.1, 
 PORT_NOTE = "This updates the proof to the names and behaviour of Lean 4.33.1 and its Mathlib."
 # An OMA target states its theorem on one line through `type_of%`, so the statement is the file up to its `:=`.
 OMA_STATEMENT = re.compile(r"\A.*?^theorem OMA\.\w+ : type_of% [^\n]*?:=", re.DOTALL | re.MULTILINE)
+# A diagnosis quotes the head of Lean's message and at most this many short lines of the edit; a wider fix gets a note.
+DIAGNOSIS_LINE_CHARS = 160
+ERROR_HEAD_CHARS = 240
+QUOTED_TERM_CHARS = 80
+EDIT_LINES = 3
+# Where Lean's message turns to the goal: a hypothesis `h : T`, the turnstile, or a case tag.
+GOAL_LINE = re.compile(r"\A(?:[^\s:`]+(?: [^\s:`]+)* : |⊢|case )")
+UNKNOWN_NAME = re.compile(r"\AUnknown (?:identifier|constant)")
 LENGTH_QUANTILES = (0.5, 0.9, 0.99)
 MAX_LENGTH_STEP = 1024
 
@@ -91,8 +103,72 @@ class RepairChain:
 
 
 def format_answer(note: str, proof: str) -> str:
-    """The short reply the rows train: one note, then the whole proof in one closing ```lean block."""
+    """The short reply the rows train: a brief diagnosis, then the whole proof in one closing ```lean block."""
     return f"{note}\n\n```lean\n{proof.rstrip()}\n```"
+
+
+def _inline_code(lines: list[str]) -> str | None:
+    """The lines as inline code, or None where one is too long or holds a backtick."""
+    stripped = [line.strip() for line in lines]
+    if any(len(line) > DIAGNOSIS_LINE_CHARS or "`" in line for line in stripped):
+        return None
+    return ", ".join(f"`{line}`" for line in stripped)
+
+
+def error_head(error: str) -> str:
+    """The prose head of a Lean message on one line: its wrapped sentence with the short terms it indents quoted
+    inline, up to the hypotheses and goal."""
+    parts: list[str] = []
+    for line in error.strip().splitlines():
+        if not line.strip() or (parts and GOAL_LINE.match(line)):
+            break
+        if line[0].isspace():
+            term = line.strip()
+            piece = f"`{term}`" if len(term) <= QUOTED_TERM_CHARS and "`" not in term else "…"
+        else:
+            piece = line.strip()
+        if sum(len(part) + 1 for part in parts) + len(piece) > ERROR_HEAD_CHARS:
+            parts.append(piece[: max(0, ERROR_HEAD_CHARS - sum(len(part) + 1 for part in parts))].rstrip() + "…")
+            break
+        if not (piece == "…" and parts and parts[-1].endswith("…")):
+            parts.append(piece)
+    return " ".join(parts).rstrip(".:") or "an error"
+
+
+def error_sentence(error: str, line_at_error: str) -> str:
+    """What Lean reports, read from the stored Lean 4.33.1 error, and the source line it points at."""
+    message = error_head(error)
+    line = _inline_code([line_at_error]) if line_at_error.strip() else None
+    return f"Lean stops at {line}: {message}." if line else f"Lean stops: {message}."
+
+
+def edit_sentence(broken: str, fixed: str) -> str | None:
+    """The one small edit that turns the broken proof into the fixed one, or None when the fix is wider."""
+    old, new = ([line for line in proof.splitlines() if line.strip()] for proof in (broken, fixed))
+    edits = [op for op in SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes() if op[0] != "equal"]
+    if len(edits) != 1 or max(edits[0][2] - edits[0][1], edits[0][4] - edits[0][3]) > EDIT_LINES:
+        return None
+    _, i1, i2, j1, j2 = edits[0]
+    removed, added = _inline_code(old[i1:i2]), _inline_code(new[j1:j2])
+    if removed is None or added is None:
+        return None
+    if not removed:
+        return f"The fix adds {added}."
+    return f"The fix removes {removed}." if not added else f"The fix changes {removed} to {added}."
+
+
+def fix_sentence(record: dict) -> str:
+    """The fix of a swap record: the swapped names where it keeps both, else its one small edit, else a note."""
+    wrong, right = record.get("incorrect_name"), record.get("correct_name")
+    if wrong and right:
+        if record["error_type"] == "rename" and UNKNOWN_NAME.match(record["error"].strip()):
+            return f"`{wrong}` is not a name in this Mathlib; it is `{right}`."
+        return f"The step fails with `{wrong}`; it goes through with `{right}`."
+    return edit_sentence(record["incorrect_proof"], record["correct_proof"]) or REPAIR_NOTE
+
+
+def diagnosed_answer(record: dict, fix: str) -> str:
+    return format_answer(f"{error_sentence(record['error'], record['line_at_error'])} {fix}", record["correct_proof"])
 
 
 def error_verdict(line: int, column: int, message: str) -> dict:
@@ -105,13 +181,6 @@ def error_verdict(line: int, column: int, message: str) -> dict:
 
 def proof_key(proof: str) -> str:
     return hashlib.sha256(proof.encode()).hexdigest()[:16]
-
-
-def swap_note(record: dict) -> str:
-    """Names the swapped lemma or tactic where the record keeps both names."""
-    if record.get("incorrect_name") and record.get("correct_name"):
-        return f"The step fails with `{record['incorrect_name']}`; it goes through with `{record['correct_name']}`."
-    return REPAIR_NOTE
 
 
 def eval_item(record: dict) -> dict:
@@ -153,7 +222,7 @@ def mutant_chains(records: list[dict]) -> Iterator[RepairChain]:
             slice=record["error_type"],
             group=record["group"],
             item=eval_item(record),
-            answer=format_answer(swap_note(record), record["correct_proof"]),
+            answer=diagnosed_answer(record, fix_sentence(record)),
         )
 
 
@@ -172,7 +241,7 @@ def april_chains(records: list[dict]) -> Iterator[RepairChain]:
             slice=record["error_type"],
             group=f"{APRIL_SOURCE}:{record['src_hash'][:16]}",
             item=eval_item(record),
-            answer=format_answer(swap_note(record), record["correct_proof"]),
+            answer=diagnosed_answer(record, fix_sentence(record)),
         )
 
 
@@ -198,14 +267,18 @@ def real_chains(records: list[dict]) -> Iterator[RepairChain]:
             Attempt(format_answer(REPAIR_NOTE, record["incorrect_proof"]), error_verdict(record["line"], record["col"], record["error"]))
             for record in commits[1:]
         )  # fmt: skip
-        note = REWRITE_NOTE if last["slice"] == "rewrite" else REPAIR_NOTE
+        # The answer replies to the latest failing commit, whose error the conversation's last user turn shows.
+        if last["slice"] == "rewrite":
+            fix = REWRITE_NOTE
+        else:
+            fix = edit_sentence(last["incorrect_proof"], last["correct_proof"]) or REPAIR_NOTE
         yield RepairChain(
             id=f"real-{first['source']}/{first['problem_id']}/{first['rejected_commit']}",
             source=f"real-{first['source']}",
             slice=last["slice"],
             group=first["group"],
             item=eval_item(first),
-            answer=format_answer(note, last["correct_proof"]),
+            answer=diagnosed_answer(last, fix),
             attempts=attempts,
         )
 
@@ -230,13 +303,15 @@ def axiom_port_chains(broken: list[dict], repairs: list[dict]) -> Iterator[Repai
         record = by_id[repair["id"]]
         if record["split"] != "train":
             raise ValueError(f"A repair of held-out declaration {repair['id']} reached the training rows.")
+        item = axiom_port_item(record)
+        note = f"{error_sentence(item['error'], item['line_at_error'])} {repair.get('note') or PORT_NOTE}"
         yield RepairChain(
             id=record["id"],
             source=record["source"],
             slice="port",
             group=f"axiom-port:{record['repo']}",
-            item=axiom_port_item(record),
-            answer=format_answer(repair.get("note") or PORT_NOTE, repair["fixed_proof"]),
+            item=item,
+            answer=format_answer(note, repair["fixed_proof"]),
             attempts=tuple(Attempt(a["content"], a["verdict"]) for a in repair.get("attempts", ())),
         )
 
@@ -261,7 +336,7 @@ def single_shot_rows(chains: list[RepairChain]) -> list[dict]:
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": prompt},
-                    {"role": "assistant", "content": chain.answer},
+                    {"role": "assistant", "content": f"```lean\n{proof}\n```"},
                 ],
             }
         )
@@ -290,6 +365,38 @@ def drop_overlong(rows: list[dict], row_lengths: list[tuple[int, int]], max_leng
     fits = [total <= max_length for total, _ in row_lengths]
     dropped = collections.Counter(row["source"] for row, fit in zip(rows, fits, strict=True) if not fit)
     return [row for row, fit in zip(rows, fits, strict=True) if fit], dict(sorted(dropped.items()))
+
+
+def sample_capped(rows: list[dict], caps: dict[str, int], seed: int) -> list[dict]:
+    """At most `caps[key]` rows per `source/slice` or `source` key (the slice key wins), drawn round-robin over groups
+    so no one theorem fills a cap; rows no key matches all stay. Raises on a key that matches no row."""
+    rng = random.Random(seed)
+    buckets: dict[str | None, list[dict]] = collections.defaultdict(list)
+    for row in rows:
+        keys = (f"{row['source']}/{row['slice']}", row["source"])
+        buckets[next((key for key in keys if key in caps), None)].append(row)
+    unmatched = sorted(set(caps) - set(buckets))
+    if unmatched:
+        raise ValueError(f"--cap keys {unmatched} match no row; a key is a row's source or source/slice.")
+    kept = buckets.pop(None, [])
+    for key, bucket in sorted(buckets.items()):
+        rng.shuffle(bucket)
+        seen: collections.Counter[str] = collections.Counter()
+        ranked = []
+        for row in bucket:
+            ranked.append((seen[row["group"]], row))
+            seen[row["group"]] += 1
+        ranked.sort(key=lambda pair: pair[0])
+        kept += [row for _, row in ranked[: caps[key]]]
+    rng.shuffle(kept)
+    return kept
+
+
+def _cap(value: str) -> tuple[str, int]:
+    key, _, count = value.rpartition("=")
+    if not key or not count.isdigit():
+        raise argparse.ArgumentTypeError(f"--cap takes source[/slice]=N, not {value!r}.")
+    return key, int(count)
 
 
 def length_table(rows: list[dict], row_lengths: list[tuple[int, int]]) -> dict:
@@ -328,6 +435,8 @@ def main() -> None:
     parser.add_argument(
         "--max-length", type=int, help="drop every row longer than this many tokens (needs --tokenizer)"
     )
+    parser.add_argument("--cap", type=_cap, action="append", default=[], help="source[/slice]=N, at most N such rows")
+    parser.add_argument("--seed", type=int, default=0, help="seed of the capped draw")
     args = parser.parse_args()
     if args.max_length and not args.tokenizer:
         parser.error("--max-length measures rows with --tokenizer; pass both.")
@@ -348,12 +457,19 @@ def main() -> None:
     if args.single_shot:
         rows += single_shot_rows(chains)
 
+    # Rows over the cap are dropped before the capped draw, so each cap counts rows that train.
     measured = {}
     if args.tokenizer:
-        row_lengths = token_lengths(rows, AutoTokenizer.from_pretrained(args.tokenizer))
-        measured["lengths"] = length_table(rows, row_lengths)
+        tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
+        lengths = dict(zip((row["id"] for row in rows), token_lengths(rows, tokenizer), strict=True))
         if args.max_length:
-            rows, measured["dropped_over_max_length"] = drop_overlong(rows, row_lengths, args.max_length)
+            fits = [lengths[row["id"]] for row in rows]
+            rows, measured["dropped_over_max_length"] = drop_overlong(rows, fits, args.max_length)
+    if args.cap:
+        rows = sample_capped(rows, dict(args.cap), args.seed)
+        measured["caps"] = dict(args.cap)
+    if args.tokenizer:
+        measured["lengths"] = length_table(rows, [lengths[row["id"]] for row in rows])
     args.out.mkdir(parents=True, exist_ok=True)
     write_jsonl(args.out / "sft_rows.jsonl", rows)
     counts = collections.Counter(f"{row['source']} {row['slice']} rounds={row['rounds']}" for row in rows)
