@@ -27,6 +27,7 @@ TOOLCHAIN = "leanprover/lean4:v4.33.1"
 ELAN_INSTALLER = "https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh"
 FC, REPL, OMA, CODE, VOLUME = "/fc", "/repl", "/oma", "/code", "/vol"
 NAMES = "/names/mathlib_theorem_names.txt"
+RENAMES = "/names/rename_map.json"
 CPU = 8
 MEMORY_MB = 65536
 WORKERS = 3
@@ -37,6 +38,7 @@ here = Path(__file__).parent
 # Modal imports this file inside the container too, where the local checkout does not exist.
 oma_local = Path(os.environ["OMA"]).expanduser() if modal.is_local() else Path("/")
 names_local = Path(os.environ.get("NAMES", "~/lean-repair/mutants/mathlib_theorem_names.txt")).expanduser()
+renames_local = Path(os.environ.get("RENAMES", "~/lean-repair/mathlib-hist/rename_map.json")).expanduser()
 
 app = modal.App("halo-lean-repair-mutants")
 volume = modal.Volume.from_name("lean-repair", create_if_missing=True)
@@ -61,10 +63,11 @@ image = (
         f"lean_check.LeanWorkspace(Path('{FC}'), Path('{OMA}'), Path('{REPL}')).stage()\""
     )
     .add_local_file(names_local, NAMES, copy=True)
+    .add_local_file(renames_local, RENAMES, copy=True)
 )
 
 
-def _commit_until(done: threading.Event) -> None:
+def commit_until(done: threading.Event) -> None:
     while not done.wait(COMMIT_SECONDS):
         volume.commit()
 
@@ -76,14 +79,14 @@ def run_shard(job: str, shard: int, shards: int, extra: list[str]) -> str:
     job_dir = Path(VOLUME) / job
     log = job_dir / f"shard{shard}.log"
     done = threading.Event()
-    threading.Thread(target=_commit_until, args=(done,), daemon=True).start()
+    threading.Thread(target=commit_until, args=(done,), daemon=True).start()
     started = time.monotonic()
     with log.open("a") as out:
         proc = subprocess.run(
             [
                 "python", "build_synthetic_repairs.py", "--split", "train",
                 "--heldout", str(job_dir / "heldout_ids.jsonl"), "--oma", OMA, "--fc", FC,
-                "--repl", f"{REPL}/.lake/build/bin/repl", "--names-cache", NAMES,
+                "--repl", f"{REPL}/.lake/build/bin/repl", "--names-cache", NAMES, "--renames", RENAMES,
                 "--sources", str(job_dir / "sources.jsonl"), "--shard", f"{shard}/{shards}",
                 "--out", str(job_dir / f"shard{shard}.jsonl"), "--prebuild",
                 "--workers", str(WORKERS), "--memory-limit-mb", str(REPL_LIMIT_MB), *extra,
