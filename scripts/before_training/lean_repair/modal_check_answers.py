@@ -81,7 +81,8 @@ def run_shard(job: str, shard: int) -> str:
 def main(job: str, rows: str, out: str, plain_shards: int = 1, project_shards: int = 1, limit: int = 0) -> None:
     """Grade `rows` on Mathlib-only and project-module shards; write every verdict to `out`.
 
-    Project rows are sorted by header and cut into contiguous runs, so shards share few modules to build.
+    Project rows are sorted by header and cut into contiguous runs, so shards share few modules to build. A row's
+    verdict is also written under each id in its `duplicates`, the identical answers checked once.
     """
     items = [json.loads(line) for line in Path(rows).read_text().splitlines()][: limit or None]
     built = [
@@ -103,7 +104,13 @@ def main(job: str, rows: str, out: str, plain_shards: int = 1, project_shards: i
             print(f"shard {i} ({len(parts[i])} rows):\n{call.get()}")
         except Exception as error:
             print(f"shard {i} ended with {type(error).__name__}: {error}")
+    duplicates = {r["id"]: r.get("duplicates", []) for r in items}
+    written = {e.path.rsplit("/", 1)[-1] for e in volume.listdir(f"/{job}")}
     with Path(out).open("w") as f:
         for i in range(len(parts)):
-            if any(e.path.endswith(f"verdicts{i}.jsonl") for e in volume.listdir(f"/{job}")):
-                f.write(b"".join(volume.read_file(f"/{job}/verdicts{i}.jsonl")).decode())
+            if f"verdicts{i}.jsonl" not in written:
+                continue
+            for line in b"".join(volume.read_file(f"/{job}/verdicts{i}.jsonl")).decode().splitlines():
+                verdict = json.loads(line)
+                for answer_id in [verdict["id"], *duplicates.get(verdict["id"], [])]:
+                    f.write(json.dumps({**verdict, "id": answer_id}, ensure_ascii=False) + "\n")
