@@ -1,0 +1,12 @@
+# Run directories that go into the trace dataset (trace_dataset.py): the base_rate.yaml entry each was generated
+# with, and what its command line set beside that entry.
+runs:
+  gpt-oss-20b: {entry: gpt-oss-20b}
+  qwen3-4b: {entry: qwen3-4b}
+  inkling2-mini: {entry: inkling2-mini}
+  inkling2-mini-hf: {entry: inkling2-mini-hf}
+  inkling2-mini-hf-low: {entry: inkling2-mini-hf-low}
+  inkling2-mini-sft1-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: checkpoint-54 of sft_real_mutants.yaml (LoRA, 749 training rows)

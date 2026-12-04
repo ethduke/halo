@@ -71,3 +71,28 @@ models:
     completion_tokens_per_item: {round_1_mean: 12519.7, all_rounds_mean: 29796.6}
     # In round 1, 43 requests were rate-limited and sent again with other seeds, and 61 of the 90 answers that
     # finished pass; on the 32 items of inkling2-mini it passes 13 in round 1.
+  inkling2-mini-hf-low:
+    model: thinkingmachines/Inkling-2-Mini  # the same hosted route, measured 2026-12-03
+    request: {reasoning_effort: low}        # 0.2 in the chat template; the default is high, 0.9
+    items: 194
+    rounds: 3
+    strict:
+      within_1: {passed: 81, wilson95: [35.0, 48.8]}
+      within_2: {passed: 116, wilson95: [52.8, 66.4]}
+      within_3: {passed: 126, wilson95: [58.0, 71.3]}
+    paper_rule:
+      within_1: {passed: 82}
+      within_2: {passed: 116}
+      within_3: {passed: 127}
+    failures_round_1: {does_not_compile: 101, malformed_output: 11, statement_changed: 1}
+    failures_final: {does_not_compile: 58, malformed_output: 9, statement_changed: 1}
+    cut_at_max_tokens_per_round: [10, 11, 9]
+    requests_per_round: [194, 113, 78]
+    completion_tokens_per_item: {round_1_mean: 4183.3, round_1_median: 2571, all_rounds_mean: 10306.9}
+    # Round-1 passes whose answer fits in a token limit, beside inkling2-mini-hf at the default effort:
+    passes_within_tokens:
+      low:     {1024: 21, 2048: 39, 4096: 69, 8192: 78, 16384: 81}
+      default: {2048: 6, 4096: 14, 8192: 35, 16384: 61}
+    # 46 items pass at both efforts, 35 only at low, 15 only at the default. One seed each, and no request was
+    # refused here: 42 items sampled with another seed than in the default run, which sent refused requests again.
+    # Not in results/: the per-item files hold the earlier four entries only.
