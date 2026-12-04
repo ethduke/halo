@@ -11,11 +11,13 @@ from halo.data.collators.padded import DataCollatorForCompletionOnlyLM
 from scripts.before_training.lean_repair.build_sft_rows import (
     REPAIR_NOTE,
     april_chains,
+    drop_overlong,
     mutant_chains,
     real_chains,
     reject_duplicate_ids,
     reject_heldout_groups,
     single_shot_rows,
+    token_lengths,
 )
 from scripts.inference.lean_repair.repair_rounds import SYSTEM_PROMPT, first_user_message
 from tests.common.tiny_models import word_level_tokenizer
@@ -154,6 +156,20 @@ def test_april_pairs_group_by_source_theorem_and_train_the_fix():
     reject_duplicate_ids(chains)
     with pytest.raises(ValueError, match="row ids repeat"):
         reject_duplicate_ids([*chains, chains[0]])
+
+
+def test_rows_over_max_length_are_dropped_whole_and_counted_per_source():
+    (multi,) = real_chains(CHAIN)
+    (mutant,) = mutant_chains([{**CHAIN[1], "kind": "mutant", "verdict": "kept", "error_type": "tme"}])
+    rows = [multi.row(), mutant.row()]
+    tokenizer = _tokenizer(rows)
+    lengths = token_lengths(rows, tokenizer)
+    (short, _), (long, _) = sorted(lengths)
+    assert short < long
+    kept, dropped = drop_overlong(rows, lengths, short)
+    assert len(kept) == 1 and kept[0]["messages"] == rows[lengths.index(min(lengths))]["messages"]
+    assert dropped == {rows[lengths.index(max(lengths))]["source"]: 1}
+    assert drop_overlong(rows, lengths, long) == (rows, {})
 
 
 def test_a_single_shot_row_states_the_theorem_and_trains_the_proof():

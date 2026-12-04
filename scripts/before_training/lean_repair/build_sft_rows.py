@@ -5,7 +5,8 @@ the only turn a run trains (`train_on_last_assistant_only: true`). Every input i
 
     python scripts/before_training/lean_repair/build_sft_rows.py --out <dir> --heldout-groups <file>... \
         --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
-        --axiom-port <axiom_port_broken.jsonl> [--axiom-repairs <dir>] [--single-shot] [--tokenizer <dir or Hub id>]
+        --axiom-port <axiom_port_broken.jsonl> [--axiom-repairs <dir>] [--single-shot]
+        [--tokenizer <dir or Hub id> [--max-length <tokens>]]
 
 An axiom-port repair row (`--axiom-repairs/*.jsonl`) holds the broken record's `id`, `fixed_proof` (the whole
 declaration), `strict_pass`, an optional `note`, and `attempts`: the failed tries before it, oldest first, each
@@ -272,16 +273,29 @@ def quantile(sorted_values: list[int], q: float) -> int:
     return sorted_values[max(0, math.ceil(q * len(sorted_values)) - 1)]
 
 
-def length_table(rows: list[dict], tokenizer) -> dict:
-    """Per source and per round class: row count and p50/p90/p99/max of the rendered row and of its trained turn."""
-    lengths: dict[str, list[tuple[int, int]]] = collections.defaultdict(list)
-    row_lengths = []
+def token_lengths(rows: list[dict], tokenizer) -> list[tuple[int, int]]:
+    """Each row's rendered length and the length of its trained (last) turn, in tokens."""
+    lengths = []
     for row in rows:
         full = tokenizer.apply_chat_template(row["messages"], tokenize=False)
         prompt = tokenizer.apply_chat_template(row["messages"][:-1], tokenize=False)
         total = len(tokenizer(full, add_special_tokens=False)["input_ids"])
-        target = total - len(tokenizer(prompt, add_special_tokens=False)["input_ids"])
-        row_lengths.append((total, target))
+        lengths.append((total, total - len(tokenizer(prompt, add_special_tokens=False)["input_ids"])))
+    return lengths
+
+
+def drop_overlong(rows: list[dict], row_lengths: list[tuple[int, int]], max_length: int) -> tuple[list[dict], dict]:
+    """The rows that fit `max_length` whole, and per source how many were dropped: a truncated row would lose the
+    trained answer at its end."""
+    fits = [total <= max_length for total, _ in row_lengths]
+    dropped = collections.Counter(row["source"] for row, fit in zip(rows, fits, strict=True) if not fit)
+    return [row for row, fit in zip(rows, fits, strict=True) if fit], dict(sorted(dropped.items()))
+
+
+def length_table(rows: list[dict], row_lengths: list[tuple[int, int]]) -> dict:
+    """Per source and per round class: row count and p50/p90/p99/max of the rendered row and of its trained turn."""
+    lengths: dict[str, list[tuple[int, int]]] = collections.defaultdict(list)
+    for row, (total, target) in zip(rows, row_lengths, strict=True):
         rounds = "single-shot" if row["rounds"] == 0 else ("round-1" if row["rounds"] == 1 else "round-2+")
         for key in (row["source"], f"{row['source']} {rounds}", f"all {rounds}", "all"):
             lengths[key].append((total, target))
@@ -311,7 +325,12 @@ def main() -> None:
     parser.add_argument("--axiom-repairs", type=Path, help="directory of axiom-port repair *.jsonl")
     parser.add_argument("--single-shot", action="store_true", help="add one statement-to-proof row per OMA target")
     parser.add_argument("--tokenizer", help="tokenizer with the chat template, to measure the rows' lengths")
+    parser.add_argument(
+        "--max-length", type=int, help="drop every row longer than this many tokens (needs --tokenizer)"
+    )
     args = parser.parse_args()
+    if args.max_length and not args.tokenizer:
+        parser.error("--max-length measures rows with --tokenizer; pass both.")
 
     chains = []
     if args.mutants:
@@ -329,12 +348,16 @@ def main() -> None:
     if args.single_shot:
         rows += single_shot_rows(chains)
 
+    measured = {}
+    if args.tokenizer:
+        row_lengths = token_lengths(rows, AutoTokenizer.from_pretrained(args.tokenizer))
+        measured["lengths"] = length_table(rows, row_lengths)
+        if args.max_length:
+            rows, measured["dropped_over_max_length"] = drop_overlong(rows, row_lengths, args.max_length)
     args.out.mkdir(parents=True, exist_ok=True)
     write_jsonl(args.out / "sft_rows.jsonl", rows)
     counts = collections.Counter(f"{row['source']} {row['slice']} rounds={row['rounds']}" for row in rows)
-    summary = {"rows": len(rows), "by_source_slice_rounds": dict(sorted(counts.items()))}
-    if args.tokenizer:
-        summary["lengths"] = length_table(rows, AutoTokenizer.from_pretrained(args.tokenizer))
+    summary = {"rows": len(rows), "by_source_slice_rounds": dict(sorted(counts.items())), **measured}
     (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary, indent=1))
 
