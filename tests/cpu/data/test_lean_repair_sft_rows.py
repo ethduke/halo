@@ -317,7 +317,7 @@ def _broken(index: int, split: str = "train") -> dict:
     }
 
 
-def test_an_axiom_port_fix_keeps_its_meaning_and_changes_the_proof():
+def test_an_axiom_port_fix_trains_once_and_only_where_it_changes_the_proof():
     failed = {"severity": "error", "line": 2, "column": 2, "data": "linarith failed"}
     tried = {
         "content": "Try linarith.\n\n```lean\ntheorem t : 1 + 1 = 2 := by\n  linarith\n```",
@@ -327,12 +327,13 @@ def test_an_axiom_port_fix_keeps_its_meaning_and_changes_the_proof():
     fixes = [
         {**fix, "id": _broken(0)["id"]},
         {**fix, "id": _broken(1)["id"], "attempts": []},
-        {**fix, "id": _broken(2)["id"], "meaning_changed": True},
+        {**fix, "id": _broken(2)["id"], "meaning_changed": True, "fixed_proof": FIXED_DECL + "\n  -- kept"},
         {**fix, "id": _broken(3)["id"], "fixed_proof": BROKEN_DECL},
     ]
     chains, left_out = axiom_port_chains([_broken(i) for i in range(4)], fixes)
-    assert left_out == {"meaning changed": 1, "proof unchanged": 1, "repeat of an earlier fix": 1}
-    (chain,) = chains
+    assert left_out == {"proof unchanged": 1, "repeat of an earlier fix": 1}
+    chain, meaning_changed = chains
+    assert meaning_changed.answer.endswith("-- kept\n```")
     row = chain.row()
     assert row["rounds"] == 2 and (row["source"], row["group"]) == ("axiommath-port-4.33.1", "axiom-port:AxiomMath/r")
     # The stored repr verdict feeds the eval's feedback turn like a checked one.

@@ -16,7 +16,7 @@ Every source needs an `--effort` level (`none`, `low`, ... as the chat template 
 `content`, `reasoning` and `finish_reason`; its verdict holds the same `id`, `strict_pass` and an optional `cut_off`.
 
 An axiom-port fix row (`--axiom-fixes`) holds the broken record's `id`, `fixed_proof` (the whole declaration),
-`strict_pass`, `meaning_changed`, and `attempts`: the failed tries before it, oldest first, each
+`strict_pass`, and `attempts`: the failed tries before it, oldest first, each
 `{"content": <the reply>, "verdict": <check_proofs.py verdict, or its repr>}`.
 """
 
@@ -369,8 +369,8 @@ def _stored_verdict(verdict: dict | str) -> dict:
 
 
 def axiom_port_chains(broken: list[dict], fixes: list[dict]) -> tuple[list[RepairChain], dict]:
-    """Each strictly passing fix of a training declaration that keeps its meaning and changes its proof, once per
-    broken and fixed text, with the count of each reason a fix was left out; a fix of a held-out one raises."""
+    """Each strictly passing fix of a training declaration that changes its proof, once per broken and fixed text, with
+    the count of each reason a fix was left out; a fix of a held-out one raises."""
     by_id = {record["id"]: record for record in broken}
     chains, left_out, seen = [], collections.Counter(), set()
     for fix in fixes:
@@ -380,9 +380,6 @@ def axiom_port_chains(broken: list[dict], fixes: list[dict]) -> tuple[list[Repai
         pair = (record["decl_text"].strip(), fix["fixed_proof"].strip())
         if not fix["strict_pass"]:
             left_out["not a strict pass"] += 1
-        elif fix.get("meaning_changed"):
-            # A definition it depends on was changed, so the fix proves a different statement.
-            left_out["meaning changed"] += 1
         elif pair[0] == pair[1]:
             # Another declaration's fix repaired it; its own text shows nothing to change.
             left_out["proof unchanged"] += 1
