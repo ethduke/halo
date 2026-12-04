@@ -40,3 +40,20 @@ score:
   against_third_adapter: {both_pass: 15, tuned_only: 12, third_only: 7}
 # The adapter keeps the base model's reasoning at effort low, and a quarter of its answers run into the 4,096-token
 # cap the earlier adapters never reached. The intervals of all five counts overlap.
+# All 194 provisional APRIL items, round 1: the 64 above and the other 130 generated the same way (the last 34 in
+# batches of 12, after a batch of 32 with a long prompt ran out of memory).
+score_194:
+  tuned:                          # checkpoint-54, reasoning_effort low, at most 4,096 new tokens
+    passed: 73
+    wilson95: [31.1, 44.6]
+    failures: {does_not_compile: 62, cut_at_max_tokens: 59}
+    completion_tokens: {mean: 2662, median: 2733.5, p90: 4096}
+    answers_with_reasoning: 194
+    by_error_type: {lme: 17/45, mlme: 5/19, thme: 20/65, tme: 31/65}
+  untuned:                        # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
+    passed: 81
+    passed_within_4096_tokens: 69
+    passed_within_8192_tokens: 78
+    by_error_type: {lme: 21/45, mlme: 5/19, thme: 24/65, tme: 31/65}
+  against_untuned: {both_pass: 59, tuned_only: 14, untuned_only: 22}
+  against_untuned_within_4096_tokens: {both_pass: 55, tuned_only: 18, untuned_only: 14}
