@@ -9,8 +9,8 @@ rounds: 3
 sample_size: 200          # one row per source theorem
 
 # One entry per model: the Hub id and the Modal function that serves it; for vLLM, extra `vllm serve` arguments
-# and extra request fields; for transformers, the rows per batch and the seconds of generation
-# after which no new batch starts.
+# and extra request fields; for transformers, the rows per batch, the seconds of generation
+# after which no new batch starts and extra chat-template variables.
 # For a hosted API (`server: api`), the OpenAI-compatible base URL and the Modal secret
 # that holds its key as INFERENCE_API_KEY.
 models:
@@ -33,6 +33,13 @@ models:
     server: transformers
     batch_size: 32
     generate_budget_seconds: 6000
+  # The same at the chat template's "low" thinking effort; a batch of 64 rows ran out of memory on a B200.
+  inkling2-mini-low:
+    model: thinkingmachines/Inkling-2-Mini
+    server: transformers
+    batch_size: 32
+    generate_budget_seconds: 6000
+    chat_template_args: {reasoning_effort: low}
   # Hugging Face's router; the suffix after the colon names the provider that answers.
   inkling2-mini-hf:
     model: thinkingmachines/Inkling-2-Mini:deepinfra
@@ -41,3 +48,11 @@ models:
     api_secret: inference-api
     concurrency: 16         # the provider rate-limits 64 parallel requests
     request: {}
+  # The same route at the chat template's "low" thinking effort (0.2; the default is "high", 0.9).
+  inkling2-mini-hf-low:
+    model: thinkingmachines/Inkling-2-Mini:deepinfra
+    server: api
+    base_url: https://router.huggingface.co/v1
+    api_secret: inference-api
+    concurrency: 16
+    request: {reasoning_effort: low}

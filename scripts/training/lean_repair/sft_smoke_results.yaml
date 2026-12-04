@@ -1,0 +1,20 @@
+# Measured by modal_sft.py with sft_smoke.yaml on 2026-12-03: Halo 1.3.0's blackwell image, one Modal B200.
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+steps: 4                          # 16 packed rows of 8,192 tokens each
+returncode: 0
+wall_seconds: 266.8               # the whole Modal job, with the model already cached on the volume
+train_seconds: 251.3              # sft.py from start to exit: load, tokenize, train, save
+train_runtime_seconds: 173.3      # the trainer's own figure for the four steps
+seconds_per_step: [65.3, 34, 35, 34]   # the first step compiles kernels; later steps are read off the progress bar
+attended_tokens_per_step: 129550  # 518,200 over four steps
+peak_gpu_memory_mib: 90873        # nvidia-smi memory.used sampled every 5 s
+loss: [1.012, 0.9949, 1.008, 1.029]    # at warm-up learning rates
+saved: checkpoint-4 with the PEFT adapter (adapter_model.safetensors)
+# The saved adapter under modal_generate.py's transformers path (--adapter, --limit 4, --max-tokens 1024), one B200:
+adapter_generation:
+  loaded: true                    # Halo's apply_adapter, which raises unless every saved tensor lands on the model
+  items: 4                        # all four cut at the 1,024-token limit while still reasoning, so nothing was graded
+  load_seconds: 433.4
+  generate_seconds: 289.6
+  wall_seconds: 752.8
+  gpu_memory_used_mib: 53577

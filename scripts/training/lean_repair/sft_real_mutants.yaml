@@ -1,0 +1,13 @@
+# First LoRA run of Inkling-2-Mini on Lean repair rows (modal_sft.py): the 749 rows build_sft_rows.py renders from
+# the real pairs and the pilot mutants, put on the volume beforehand with
+#   modal volume put halo-runs <sft_rows.jsonl> sft/data/real-mutants/sft_rows.jsonl
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overrides:
+  dataset:
+    - /mnt/halo/sft/data/real-mutants/sft_rows.jsonl
+  train_on_last_assistant_only: true   # the closing proof; earlier assistant turns are failed attempts
+  num_train_epochs: 3.0
+  warmup_steps: 5                      # a pass is about 19 steps of 16 packed rows
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true
