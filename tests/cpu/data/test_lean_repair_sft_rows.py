@@ -9,8 +9,11 @@ import pytest
 
 from halo.data.collators.padded import DataCollatorForCompletionOnlyLM
 from scripts.before_training.lean_repair.build_sft_rows import (
+    REPAIR_NOTE,
+    april_chains,
     mutant_chains,
     real_chains,
+    reject_duplicate_ids,
     reject_heldout_groups,
     single_shot_rows,
 )
@@ -124,6 +127,33 @@ def test_a_mutant_is_eval_round_one():
     assert row["messages"][2]["content"].startswith("The step fails with `simp`; it goes through with `norm_num`.")
     tokenizer = _tokenizer([row])
     assert _trained(row, tokenizer) == [_rendered(tokenizer, row["messages"][2])]
+
+
+def test_april_pairs_group_by_source_theorem_and_train_the_fix():
+    pair = {
+        **_commit(0, "  ring", "ring failed"),
+        "fixed_id": "f1",
+        "src_hash": "ab" * 32,
+        "verdict": "kept",
+        "error_type": "lme",
+        "incorrect_name": None,
+        "correct_name": None,
+    }
+    other = {**pair, "incorrect_proof": HEADER + "  omega", "error_type": "thme", "incorrect_name": "add_comm"}
+    relabeled = {**pair, "error_type": "tme"}
+    chains = list(
+        april_chains([pair, {**other, "correct_name": "mul_comm"}, relabeled, {**pair, "verdict": "fixed_fails"}])
+    )
+    assert [chain.group for chain in chains] == ["april:" + "ab" * 8] * 2
+    no_names, named = (chain.row() for chain in chains)
+    assert no_names["messages"][1]["content"] == first_user_message(pair)
+    assert no_names["messages"][2]["content"].startswith(REPAIR_NOTE)
+    assert named["messages"][2]["content"].startswith(
+        "The step fails with `add_comm`; it goes through with `mul_comm`."
+    )
+    reject_duplicate_ids(chains)
+    with pytest.raises(ValueError, match="row ids repeat"):
+        reject_duplicate_ids([*chains, chains[0]])
 
 
 def test_a_single_shot_row_states_the_theorem_and_trains_the_proof():

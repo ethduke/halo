@@ -4,8 +4,8 @@ error), then one masked failed attempt and the eval's feedback per extra round, 
 the only turn a run trains (`train_on_last_assistant_only: true`). Every input is read-only; the rows go to `--out`.
 
     python scripts/before_training/lean_repair/build_sft_rows.py --out <dir> --heldout-groups <file>... \
-        --real <real_checked.jsonl> --mutants <pilot_train.jsonl> --axiom-port <axiom_port_broken.jsonl> \
-        [--axiom-repairs <dir>] [--single-shot] [--tokenizer <dir or Hub id>]
+        --real <real_checked.jsonl> --mutants <kept.jsonl> --april <kept.jsonl> \
+        --axiom-port <axiom_port_broken.jsonl> [--axiom-repairs <dir>] [--single-shot] [--tokenizer <dir or Hub id>]
 
 An axiom-port repair row (`--axiom-repairs/*.jsonl`) holds the broken record's `id`, `fixed_proof` (the whole
 declaration), `strict_pass`, an optional `note`, and `attempts`: the failed tries before it, oldest first, each
@@ -14,6 +14,7 @@ declaration), `strict_pass`, an optional `note`, and `attempts`: the failed trie
 
 import argparse
 import collections
+import hashlib
 import json
 import math
 import re
@@ -33,6 +34,7 @@ from scripts.inference.lean_repair.repair_rounds import (
 )
 
 MUTANT_SOURCE = "oma-mutant"
+APRIL_SOURCE = "april"
 SINGLE_SHOT_SLICE = "single-shot"
 REPAIR_NOTE = "This fixes the failing step and keeps the rest of the proof."
 REWRITE_NOTE = "The broken proof's approach does not go through on Lean 4.33.1, so this is a different proof."
@@ -100,6 +102,17 @@ def error_verdict(line: int, column: int, message: str) -> dict:
     }
 
 
+def proof_key(proof: str) -> str:
+    return hashlib.sha256(proof.encode()).hexdigest()[:16]
+
+
+def swap_note(record: dict) -> str:
+    """Names the swapped lemma or tactic where the record keeps both names."""
+    if record.get("incorrect_name") and record.get("correct_name"):
+        return f"The step fails with `{record['incorrect_name']}`; it goes through with `{record['correct_name']}`."
+    return REPAIR_NOTE
+
+
 def eval_item(record: dict) -> dict:
     keys = ("incorrect_proof", "error", "line_at_error", "state_at_error")
     return {key: record[key] for key in keys}
@@ -120,19 +133,45 @@ def reject_heldout_groups(chains: list[RepairChain], heldout: frozenset[str]) ->
         )
 
 
+def reject_duplicate_ids(chains: list[RepairChain]) -> None:
+    duplicated = [key for key, count in collections.Counter(chain.id for chain in chains).items() if count > 1]
+    if duplicated:
+        raise ValueError(
+            f"{len(duplicated)} row ids repeat ({', '.join(duplicated[:5])}): an input holds a row twice."
+        )
+
+
 def mutant_chains(records: list[dict]) -> Iterator[RepairChain]:
-    """Each kept lemma or tactic swap; the note names the swap."""
+    """Each kept lemma, tactic or renamed-name swap; the note names the swap."""
     for record in records:
         if record["kind"] != "mutant" or record["verdict"] != "kept":
             continue
-        note = f"The step fails with `{record['incorrect_name']}`; it goes through with `{record['correct_name']}`."
         yield RepairChain(
-            id=f"{MUTANT_SOURCE}/{record['problem_id']}/{record['error_type']}/{record['line']}",
+            id=f"{MUTANT_SOURCE}/{record['problem_id']}/{record['error_type']}/{proof_key(record['incorrect_proof'])}",
             source=MUTANT_SOURCE,
             slice=record["error_type"],
             group=record["group"],
             item=eval_item(record),
-            answer=format_answer(note, record["correct_proof"]),
+            answer=format_answer(swap_note(record), record["correct_proof"]),
+        )
+
+
+def april_chains(records: list[dict]) -> Iterator[RepairChain]:
+    """Each APRIL pair whose broken proof fails and fixed proof passes on Lean 4.33.1, grouped by source theorem. APRIL
+    lists a few pairs twice under different labels; the first copy is kept."""
+    seen = set()
+    for record in records:
+        chain_id = f"{APRIL_SOURCE}/{record['fixed_id']}/{proof_key(record['incorrect_proof'])}"
+        if record["verdict"] != "kept" or chain_id in seen:
+            continue
+        seen.add(chain_id)
+        yield RepairChain(
+            id=chain_id,
+            source=APRIL_SOURCE,
+            slice=record["error_type"],
+            group=f"{APRIL_SOURCE}:{record['src_hash'][:16]}",
+            item=eval_item(record),
+            answer=format_answer(swap_note(record), record["correct_proof"]),
         )
 
 
@@ -266,7 +305,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
     parser.add_argument("--heldout-groups", type=Path, nargs="+", required=True, help="group lists no row may use")
     parser.add_argument("--real", type=Path, help="real_checked.jsonl of the PR pairs checked on Lean 4.33.1")
-    parser.add_argument("--mutants", type=Path, help="the synthetic mutants' training file")
+    parser.add_argument("--mutants", type=Path, help="the synthetic mutants' kept training rows")
+    parser.add_argument("--april", type=Path, help="the APRIL pairs kept by the Lean 4.33.1 recheck")
     parser.add_argument("--axiom-port", type=Path, help="axiom_port_broken.jsonl")
     parser.add_argument("--axiom-repairs", type=Path, help="directory of axiom-port repair *.jsonl")
     parser.add_argument("--single-shot", action="store_true", help="add one statement-to-proof row per OMA target")
@@ -276,12 +316,15 @@ def main() -> None:
     chains = []
     if args.mutants:
         chains += mutant_chains(read_jsonl(args.mutants))
+    if args.april:
+        chains += april_chains(read_jsonl(args.april))
     if args.real:
         chains += real_chains(read_jsonl(args.real))
     if args.axiom_port:
         repairs = [r for path in sorted(args.axiom_repairs.glob("*.jsonl")) for r in read_jsonl(path)] if args.axiom_repairs else []  # fmt: skip
         chains += axiom_port_chains(read_jsonl(args.axiom_port), repairs)
     reject_heldout_groups(chains, load_group_lists(args.heldout_groups))
+    reject_duplicate_ids(chains)
     rows = [chain.row() for chain in chains]
     if args.single_shot:
         rows += single_shot_rows(chains)
