@@ -1,5 +1,7 @@
-"""Modal job that runs one of Halo's shipped SFT recipes on one GPU with the keys of a settings file laid over it.
-The job runs the Halo release inside the image, not this checkout. Run from a machine with the Modal client signed in.
+"""Modal job that runs one of Halo's training scripts (SFT unless a settings file names `script`) on one GPU, on a
+shipped recipe with the keys of the settings file laid over it, or on the settings' keys alone when it names no
+recipe. The job runs the Halo release inside the image, not this checkout. Run from a machine with the Modal client
+signed in.
 
     modal run scripts/training/lean_repair/modal_sft.py --settings scripts/training/lean_repair/sft_smoke.yaml
 """
@@ -15,6 +17,7 @@ import yaml
 
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 VOLUME_ROOT = "/mnt/halo"
+SFT_SCRIPT = "scripts/training/sft.py"
 LOG_TAIL_CHARACTERS = 6000
 OVERLAY_ROOT = "/overlay"
 # Halo 1.3.0 trains only the last segment of a turn the chat template writes in two (reasoning, then answer); these
@@ -44,11 +47,11 @@ if modal.is_local():  # the container holds this file alone, with no checkout ar
 
 # No retries: a run that cannot start must fail once, not hold a GPU in a loop.
 @app.function(image=image, gpu="B200", cpu=16, volumes={VOLUME_ROOT: volume}, timeout=4 * 3600, retries=0)
-def train(run: str, recipe: str, overrides: dict, overlay: bool) -> dict:
-    """Train `recipe` (a path inside the image's /workspace) with `overrides` laid over its keys; the checkpoint
-    and the log go to the volume under sft/<run>. `overlay` first replaces OVERLAY_FILES in the Halo the image
-    imports."""
-    out = Path(VOLUME_ROOT) / "sft" / run
+def train(run: str, script: str, recipe: str | None, overrides: dict, overlay: bool) -> dict:
+    """Run `script` on `recipe` (a path inside the image's /workspace, or None for `overrides` alone) with `overrides`
+    laid over its keys; the checkpoint and the log go to the volume under <script name>/<run>. `overlay` first
+    replaces OVERLAY_FILES in the Halo the image imports."""
+    out = Path(VOLUME_ROOT) / Path(script).stem / run
     out.mkdir(parents=True, exist_ok=True)
     if overlay:
         # -P keeps the working directory off sys.path, so this is the package the training script imports.
@@ -59,7 +62,7 @@ def train(run: str, recipe: str, overrides: dict, overlay: bool) -> dict:
             target = Path(package).parent / overlay_file
             shutil.copyfile(Path(OVERLAY_ROOT) / overlay_file, target)
             print(f"overlaid {target}", flush=True)
-    config = yaml.safe_load((Path("/workspace") / recipe).read_text())
+    config = yaml.safe_load((Path("/workspace") / recipe).read_text()) if recipe else {}
     config.update(overrides, output_dir=str(out / "checkpoints"), report_to="none")
     (out / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     memory_log = (out / "gpu_memory.csv").open("w")
@@ -70,7 +73,7 @@ def train(run: str, recipe: str, overrides: dict, overlay: bool) -> dict:
     try:
         with (out / "train.log").open("w") as log:
             training = subprocess.Popen(
-                ["python", "scripts/training/sft.py", str(out / "config.yaml")],
+                ["python", script, str(out / "config.yaml")],
                 cwd="/workspace",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -99,7 +102,11 @@ def main(settings: str, run: str = "") -> None:
     chosen = yaml.safe_load(Path(settings).read_text())
     start = time.monotonic()
     result = train.remote(
-        run or Path(settings).stem, chosen["recipe"], chosen["overrides"], chosen.get("overlay", False)
+        run or Path(settings).stem,
+        chosen.get("script", SFT_SCRIPT),
+        chosen.get("recipe"),
+        chosen["overrides"],
+        chosen.get("overlay", False),
     )
     print(result.pop("log_tail"))
     print(json.dumps({**result, "wall_seconds": round(time.monotonic() - start, 1)}, indent=1))
