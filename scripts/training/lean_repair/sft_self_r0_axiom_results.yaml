@@ -1,5 +1,5 @@
-# Measured 2026-12-04: modal_sft.py with sft_self_r0_axiom.yaml on one Modal B200 (Halo 1.3.0's blackwell image).
-# Not scored yet.
+# Measured 2026-12-04: modal_sft.py with sft_self_r0_axiom.yaml on one Modal B200 (Halo 1.3.0's blackwell image),
+# then the adapter scored through modal_generate.py's transformers path and the strict checker.
 training:
   rows: 4209                      # 4,166 trained and 43 held out by the recipe's test_size; none over 8,192 tokens
   rows_by_source:                 # gold fixes at thinking effort none, the base model's own verified answers at low
@@ -21,3 +21,24 @@ training:
 # rows. Halo 1.3.0 keeps only the last span of a turn under train_on_last_assistant_only, and the chat template
 # writes a turn with reasoning as two segments, so the span starts after the reasoning. The self-r0 rows therefore
 # taught the answer given the reasoning, at effort low, and nothing about writing the reasoning.
+# The first 64 of the 194 provisional APRIL items (Lean 4.22.0-rc4), round 1, one seed, strict rule: the items and
+# requests of sft_real_mutants_results.yaml.
+score:
+  tuned:                          # checkpoint-68, reasoning_effort low, at most 4,096 new tokens, batches of 32
+    passed: 24
+    wilson95: [26.7, 49.8]
+    failures: {does_not_compile: 40}
+    cut_at_max_tokens: 0
+    completion_tokens: {mean: 506, median: 269.5, max: 3114}
+    answers_with_reasoning: 0     # every answer opens with the gold rows' "Lean stops at" diagnosis, then the proof
+    by_error_type: {lme: 6/11, mlme: 0/5, thme: 10/26, tme: 8/22}
+    load_seconds: 181.9
+    generate_seconds: 1061.0
+  untuned:                        # inkling2-mini-hf-low of base_rate_results.yaml: hosted, at most 16,384 new tokens
+    passed: 28
+    passed_within_4096_tokens: 23
+  first_adapter: {passed: 26}     # sft_real_mutants_results.yaml, the same cap and effort
+  against_untuned: {both_pass: 18, tuned_only: 6, untuned_only: 10}
+  against_first_adapter: {both_pass: 20, tuned_only: 4, first_only: 6}
+# The gold rows' answer style, trained at effort none, is what the adapter writes at effort low. The two sides differ
+# in more than the adapter: the untuned answers came from the hosted provider with other seeds.

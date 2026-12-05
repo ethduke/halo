@@ -125,8 +125,8 @@ def _complete(index: int, request: dict, config: dict, base_url: str, api_key: s
             error = f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:2000]}"
             if exc.code != 429 and exc.code < 500:
                 return {"id": request["id"], "error": error}
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, http.client.HTTPException) as exc:
-            # a router can cut a long reply short, which http.client raises as IncompleteRead
+        # A router can cut a long reply short: IncompleteRead is an HTTPException, not an OSError.
+        except (urllib.error.URLError, OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             error = f"{type(exc).__name__}: {exc}"
         time.sleep(15 * (attempt + 1))
     else:
@@ -152,32 +152,32 @@ def _complete_all(requests: list[dict], config: dict, base_url: str, api_key: st
 def _serve_and_complete(requests: list[dict], config: dict) -> dict:
     """Serve `config["model"]` with vLLM and answer every request once."""
     started = time.monotonic()
-    log = open("/tmp/vllm.log", "w")
-    server = subprocess.Popen(
-        [
-            "vllm", "serve", config["model"],
-            "--port", str(PORT),
-            "--dtype", "auto",
-            "--enable-prefix-caching",
-            "--max-model-len", str(config["max_model_len"]),
-            "--seed", str(config["seed"]),
-            *config["serve_args"],
-        ],
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )  # fmt: skip
-    try:
-        _wait_for_server(server, timeout=1800)
-        ready = time.monotonic()
-        rows = _complete_all(requests, config, f"http://localhost:{PORT}/v1")
-        info = urllib.request.urlopen(f"http://localhost:{PORT}/server_info", timeout=30).read().decode()
-    except Exception:
-        log.flush()
-        print(Path("/tmp/vllm.log").read_text()[-12000:])
-        raise
-    finally:
-        server.terminate()
-        volume.commit()
+    with open("/tmp/vllm.log", "w") as log:
+        server = subprocess.Popen(
+            [
+                "vllm", "serve", config["model"],
+                "--port", str(PORT),
+                "--dtype", "auto",
+                "--enable-prefix-caching",
+                "--max-model-len", str(config["max_model_len"]),
+                "--seed", str(config["seed"]),
+                *config["serve_args"],
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )  # fmt: skip
+        try:
+            _wait_for_server(server, timeout=1800)
+            ready = time.monotonic()
+            rows = _complete_all(requests, config, f"http://localhost:{PORT}/v1")
+            info = urllib.request.urlopen(f"http://localhost:{PORT}/server_info", timeout=30).read().decode()
+        except Exception:
+            log.flush()
+            print(Path("/tmp/vllm.log").read_text()[-12000:])
+            raise
+        finally:
+            server.terminate()
+            volume.commit()
     return {
         "rows": rows,
         "load_seconds": round(ready - started, 1),
@@ -219,8 +219,10 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = model.generation_config.pad_token_id
     ready = time.monotonic()
-    rows = []
-    for first in range(0, len(requests), config["batch_size"]):
+    # Finished batches are kept on the volume, so a container Modal takes back resumes after its last one.
+    partial = Path(VOLUME_ROOT) / "partial" / config["partial_name"] if config.get("partial_name") else None
+    rows = [json.loads(line) for line in partial.read_text().splitlines()] if partial and partial.exists() else []
+    for first in range(len(rows), len(requests), config["batch_size"]):
         if time.monotonic() - ready > config["generate_budget_seconds"]:
             break
         batch = requests[first : first + config["batch_size"]]
@@ -258,7 +260,15 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
                     "seed": config["seed"] + first,
                 }
             )
-        print(f"{len(rows)}/{len(requests)} rows, {time.monotonic() - ready:.0f} s", flush=True)
+        if partial:
+            partial.parent.mkdir(parents=True, exist_ok=True)
+            partial.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+            volume.commit()
+        reasoned = sum(bool(_SPECIAL_TOKEN.sub("", r["reasoning"]).strip()) for r in rows)
+        print(
+            f"{len(rows)}/{len(requests)} rows, {reasoned} with reasoning, {time.monotonic() - ready:.0f} s",
+            flush=True,
+        )
     return {
         "rows": rows,
         "load_seconds": round(ready - started, 1),
@@ -325,6 +335,7 @@ def generate(
     limit: int = 0,
     adapter: str = "",
     max_tokens: int = 0,
+    batch_size: int = 0,
 ) -> None:
     settings = yaml.safe_load(Path(config).read_text())
     settings.update(settings.pop("models")[model_key])
@@ -332,6 +343,9 @@ def generate(
         settings["adapter"] = adapter
     if max_tokens:
         settings["max_tokens"] = max_tokens
+    if batch_size:
+        settings["batch_size"] = batch_size
+    settings["partial_name"] = f"{model_key}.{Path(requests).parent.name}.{Path(output).name}"
     rows = [json.loads(line) for line in Path(requests).read_text().splitlines() if line.strip()]
     start = time.monotonic()
     rows = rows[:limit] if limit else rows

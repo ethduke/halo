@@ -1,0 +1,30 @@
+# Measured 2026-12-04: modal_sft.py with sft_self_r0_axiom_reasoned.yaml on one Modal B200 (Halo 1.3.0's blackwell
+# image with halo/data/completion_spans.py and halo/data/chat_render.py of this checkout laid over it),
+# then the adapter scored through modal_generate.py's transformers path and the strict checker at dd12dcb7.
+training:
+  rows: 4209                      # the file of sft_self_r0_axiom_results.yaml; 4,166 trained, 43 held out
+  steps: 68                       # one pass, 1,081 packed rows
+  train_seconds: 2572.0
+  wall_seconds: 2586.2
+  train_loss: 0.1188              # the mean over the run; 0.06612 with the reasoning outside the trained span
+  peak_gpu_memory_mib: 90753
+  saved: checkpoint-68 with the PEFT adapter
+  trained_tokens: 4226743         # num_unmasked_output_tokens_seen; 3,217,365 with the reasoning outside the span
+# The file's final turns hold 1,012,190 reasoning tokens and 3,240,999 answer tokens, so the 1,009,378 more trained
+# tokens are the reasoning of the self-r0 rows.
+# The first 64 of the 194 provisional APRIL items (Lean 4.22.0-rc4), round 1, one seed, strict rule: the items and
+# requests of sft_real_mutants_results.yaml, every side graded by the checker at dd12dcb7.
+score:
+  tuned:                          # checkpoint-68, reasoning_effort low, at most 4,096 new tokens, batches of 32
+    passed: 22
+    wilson95: [23.9, 46.6]
+    not_finished: 2               # one cut inside its Lean block, one with no answer text; neither passes
+    completion_tokens: {mean: 673, median: 287.5, p90: 1682, max: 4096}
+    answers_with_reasoning: 5     # the other 59 open with the gold rows' "Lean stops at" diagnosis
+    load_seconds: 189.9
+    generate_seconds: 1680.8
+  untuned: {passed: 28, passed_within_4096_tokens: 23}   # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
+  first_adapter: {passed: 26}     # sft_real_mutants_results.yaml
+  second_adapter: {passed: 24}    # sft_self_r0_axiom_results.yaml, the reasoning outside the trained span
+  against_untuned: {both_pass: 17, tuned_only: 5, untuned_only: 11}
+# With the reasoning trained, the adapter still writes none in 59 of 64 answers at effort low.

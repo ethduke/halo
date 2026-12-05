@@ -124,23 +124,90 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
         followups / "fu.generations.jsonl",
         [_answer("unsolved#0.r2", "rfl"), _answer("mixed#1.r2", "bad"), _answer("solved#0.r2", "rfl")],
     )
+    # the feedback a request showed stays the row's feedback, whatever a later regrade of its attempt says
+    sent = [{"role": "assistant", "content": "attempt tactic0"}, {"role": "user", "content": "sent: unknown tactic"}]
+    _write(
+        run / "fu.requests.jsonl",
+        [{"id": i, "messages": sent} for i in ("unsolved#0.r2", "mixed#1.r2", "solved#0.r2")],
+    )
     # solved#0 passes on the first round, so a second-round pass answering its old feedback must not become a row
     _write(
         followups / "fu.verdicts.jsonl",
         [_verdict("unsolved#0.r2", True), _verdict("mixed#1.r2", False), _verdict("solved#0.r2", True)],
     )
-    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out))
+    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out, extra=[]))
     groups = _read(out / "grpo_groups.jsonl")
     assert [g["item_id"] for g in groups] == ["mixed"]
     assert [c["reward"] for c in groups[0]["completions"]] == [1, 0, 0, 0]
     second = _read(out / "round2_passes.jsonl")
     assert [p["id"] for p in second] == ["unsolved#0.r2"]
-    assert "tactic0" in second[0]["attempt1"] and "unknown tactic" in second[0]["feedback"]
+    assert second[0]["attempt1"] == "attempt tactic0" and second[0]["feedback"] == "sent: unknown tactic"
     summary = json.loads((out / "summary.json").read_text())
     assert summary["first_round"]["passes"] == 5
     assert summary["first_round"]["items_with_no_pass"] == 1
     assert summary["round2"]["no_pass_items_rescued"] == 1
     assert summary["round2"]["dropped_attempt_now_passes"] == 1
+
+
+def test_consolidate_adds_a_later_runs_answers_to_the_same_items(tmp_path):
+    run, later, followups, out = tmp_path / "run", tmp_path / "later", tmp_path / "fu", tmp_path / "out"
+    for directory in (run, later, followups):
+        directory.mkdir()
+    _first_round(run, {"unsolved": [False] * 4})
+    _write(later / "items.jsonl", [_item("unsolved")])
+    _write(later / "hard.generations.jsonl", [_answer("unsolved#8", "rfl"), _answer("unsolved#9", "bad")])
+    _write(later / "hard.verdicts.jsonl", [_verdict("unsolved#8", True), _verdict("unsolved#9", False)])
+    _write(followups / "fu.generations.jsonl", [])
+    _write(followups / "fu.verdicts.jsonl", [])
+    _write(run / "fu.requests.jsonl", [])
+    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out, extra=[f"{later}:hard"]))
+    assert _read(out / "item_pass_counts.jsonl") == [{"item_id": "unsolved", "passes": 1, "graded": 6}]
+    assert [p["id"] for p in _read(out / "first_round_passes.jsonl")] == ["unsolved#8"]
+    assert [len(g["completions"]) for g in _read(out / "grpo_groups.jsonl")] == [6]
+    # a later run that reuses an answer id would silently overwrite an earlier answer
+    _write(later / "hard.generations.jsonl", [_answer("unsolved#0", "rfl")])
+    with pytest.raises(ValueError, match="repeat"):
+        self_sampling.consolidate(
+            argparse.Namespace(runs=[run], followups=followups, out=out, extra=[f"{later}:hard"])
+        )
+
+
+def test_select_keeps_the_shortest_pass_of_each_hard_item(tmp_path):
+    consolidated, out = tmp_path / "consolidated", tmp_path / "out"
+    consolidated.mkdir()
+    _write(
+        consolidated / "item_pass_counts.jsonl",
+        [
+            {"item_id": "hard", "passes": 2, "graded": 8},
+            {"item_id": "easy", "passes": 8, "graded": 8},
+            {"item_id": "none", "passes": 0, "graded": 8},
+        ],
+    )
+
+    def passed(answer_id, tokens, fits=True):
+        return {"id": answer_id, "item_id": answer_id.split("#")[0], "content": "c", "reasoning": "r",
+                "completion_tokens": tokens, "fits_token_cap": fits}  # fmt: skip
+
+    _write(
+        consolidated / "first_round_passes.jsonl",
+        [
+            passed("hard#0", 3500),
+            passed("hard#3", 900),
+            passed("hard#4", 1100),
+            passed("hard#5", 400, fits=False),
+            passed("easy#0", 100),
+        ],
+    )
+    _write(consolidated / "round2_passes.jsonl", [passed("none#1.r2", 1200), passed("none#2.r2", 5000)])
+    self_sampling.select(
+        argparse.Namespace(
+            consolidated=consolidated, out=out, max_pass_rate=0.75, max_completion_tokens=3000, per_item=1
+        )
+    )
+    assert [r["id"] for r in _read(out / "selected_first_round.jsonl")] == ["hard#3"]
+    assert [r["id"] for r in _read(out / "selected_round2.jsonl")] == ["none#1.r2"]
+    left_out = json.loads((out / "selection.json").read_text())["first_round"]["left_out"]
+    assert left_out == {"item solved too often": 1, "too long": 2, "longer pass of a picked item": 1}
 
 
 if __name__ == "__main__":

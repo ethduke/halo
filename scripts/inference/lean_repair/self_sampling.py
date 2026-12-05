@@ -9,7 +9,8 @@ verdicts come from the strict checker; every file lives in run directories outsi
     bash run_chunked.sh <dir> k4 <seed offset>                     # then:
     python self_sampling.py check-input --run <dir> --tag k4       # then the strict check writes k4.verdicts.jsonl
     python self_sampling.py followups --run <dir>                  # writes fu.requests.jsonl; generate and check it
-    python self_sampling.py consolidate --runs <dir> [<dir> ...] --followups <dir> --out <dir>
+    python self_sampling.py consolidate --runs <dir> [<dir> ...] --followups <dir> --out <dir> [--extra <dir>:<tag> ...]
+    python self_sampling.py select --consolidated <dir> --out <dir> [--max-pass-rate 0.75 --max-completion-tokens 3000]
     python self_sampling.py hard-prompts --runs <dir> [<dir> ...] --followups <dir> --run <new dir> --seed 20261206
     python self_sampling.py hard-passes --run <new dir> --tags pilot rest    # after each tag is generated and checked
 """
@@ -203,14 +204,30 @@ def followups(args: argparse.Namespace) -> None:
     print(json.dumps({"ungradable_items": len(ungradable), "topup": len(topup), "round2": len(round2)}))
 
 
-def _load_round0(runs: list[Path], followups_run: Path) -> tuple[dict, dict, dict, dict, dict]:
-    """Items, generations and verdicts of `runs` (k4) and `followups_run` (fu) by id, and each item's graded
-    (answer id, outcome) pairs of the first and of the second round."""
+def _run_and_tag(spec: str) -> tuple[Path, str]:
+    run, _, tag = spec.rpartition(":")
+    if not run or not tag:
+        raise ValueError(f"--extra takes <dir>:<tag>, got {spec!r}")
+    return Path(run), tag
+
+
+def _load_round0(
+    runs: list[Path], followups_run: Path, extra: tuple[tuple[Path, str], ...] = ()
+) -> tuple[dict, dict, dict, dict, dict]:
+    """Items, generations and verdicts of `runs` (k4), of the later first-round runs `extra` (run, tag) and of
+    `followups_run` (fu) by id, and each item's graded (answer id, outcome) pairs of the first and of the second
+    round. Raises when a run's answer ids repeat an earlier run's."""
     items, generations, verdicts = {}, {}, {}
-    for run in runs:
-        items |= {r["id"]: r for r in read_jsonl(run / "items.jsonl")}
-        generations |= {g["id"]: g for g in read_jsonl(run / "k4.generations.jsonl")}
-        verdicts |= {v["id"]: v for v in read_jsonl(run / "k4.verdicts.jsonl")}
+    for run, tag in [*((run, "k4") for run in runs), *extra]:
+        items |= {r["id"]: r for r in read_jsonl(run / "items.jsonl") if r["id"] not in items}
+        answers = read_jsonl(run / f"{tag}.generations.jsonl")
+        repeated = {g["id"] for g in answers} & set(generations)
+        if repeated:
+            raise ValueError(
+                f"{len(repeated)} answer ids of {run}:{tag} repeat an earlier run's, e.g. {min(repeated)}"
+            )
+        generations |= {g["id"]: g for g in answers}
+        verdicts |= {v["id"]: v for v in read_jsonl(run / f"{tag}.verdicts.jsonl")}
     generations |= {g["id"]: g for g in read_jsonl(followups_run / "fu.generations.jsonl")}
     verdicts |= {v["id"]: v for v in read_jsonl(followups_run / "fu.verdicts.jsonl")}
     first, second = collections.defaultdict(list), collections.defaultdict(list)
@@ -237,8 +254,15 @@ def _answer_row(item: dict, generation: dict) -> dict:
 def consolidate(args: argparse.Namespace) -> None:
     """Gather every graded answer of `--runs` (k4) and `--followups` (fu) into first-round passes, second-round
     passes with the attempt and feedback they answered, GRPO groups (items whose first-round answers both passed and
-    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker."""
-    items, generations, verdicts, first, second = _load_round0(args.runs, args.followups)
+    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker. A second-round
+    row carries the attempt and feedback its request showed, read from each run's `fu.requests.jsonl`. `--extra` adds
+    first-round answers to the same items from later sampling runs, each as `<dir>:<tag>` for its
+    `<tag>.generations.jsonl` and `<tag>.verdicts.jsonl`; their answer ids must not repeat an earlier run's."""
+    items, generations, verdicts, first, second = _load_round0(
+        args.runs, args.followups, tuple(_run_and_tag(spec) for spec in args.extra)
+    )
+    # What each second-round request actually showed the model; a later regrade must not rewrite its feedback.
+    sent = {r["id"]: r["messages"] for run in args.runs for r in read_jsonl(run / "fu.requests.jsonl")}
 
     def answer_row(answer_id: str) -> dict:
         return _answer_row(items[_item_id(answer_id)], generations[answer_id])
@@ -254,11 +278,14 @@ def consolidate(args: argparse.Namespace) -> None:
                 if _graded(generations[attempt], verdicts.get(attempt)):
                     false_feedback += 1
                     continue
+                if answer_id not in sent:
+                    raise ValueError(f"no fu.requests.jsonl row of --runs sent the second-round answer {answer_id}")
+                *_, shown_attempt, shown_feedback = sent[answer_id]
                 second_passes.append(
                     {
                         **answer_row(answer_id),
-                        "attempt1": generations[attempt].get("content") or "",
-                        "feedback": feedback_message(generations[attempt], verdicts.get(attempt)),
+                        "attempt1": shown_attempt["content"],
+                        "feedback": shown_feedback["content"],
                     }
                 )
     groups = [
@@ -277,6 +304,10 @@ def consolidate(args: argparse.Namespace) -> None:
     _write_atomic(args.out / "first_round_passes.jsonl", first_passes)
     _write_atomic(args.out / "round2_passes.jsonl", second_passes)
     _write_atomic(args.out / "grpo_groups.jsonl", groups)
+    _write_atomic(
+        args.out / "item_pass_counts.jsonl",
+        [{"item_id": i, "passes": sum(ok for _, ok in first[i]), "graded": len(first[i])} for i in sorted(first)],
+    )
     no_pass = {i for i, answers in first.items() if not any(ok for _, ok in answers)}
     per_item = collections.Counter(p["item_id"] for p in first_passes if p["fits_token_cap"])
     by_type = collections.defaultdict(lambda: [0, 0])
@@ -399,6 +430,47 @@ def hard_passes(args: argparse.Namespace) -> None:
     print(json.dumps(summary, indent=1))
 
 
+def select(args: argparse.Namespace) -> None:
+    """SFT picks from a consolidated directory: on each item whose first-round pass rate is at most
+    `--max-pass-rate`, its `--per-item` shortest passes of at most `--max-completion-tokens`, from the first round
+    and, apart, from the second. An item the base model nearly always solves teaches little, and a short pass keeps
+    the answer inside the eval's token cap. First-round picks keep the generation fields `build_sft_rows.py
+    --self-passes` reads."""
+    counts = {r["item_id"]: r for r in read_jsonl(args.consolidated / "item_pass_counts.jsonl")}
+    hard = {i for i, r in counts.items() if r["passes"] <= args.max_pass_rate * r["graded"]}
+
+    def shortest(rows: list[dict]) -> tuple[list[dict], collections.Counter]:
+        left_out, by_item = collections.Counter(), collections.defaultdict(list)
+        for row in rows:
+            if row["item_id"] not in hard:
+                left_out["item solved too often"] += 1
+            elif row["completion_tokens"] > args.max_completion_tokens or not row["fits_token_cap"]:
+                left_out["too long"] += 1
+            else:
+                by_item[row["item_id"]].append(row)
+        picked = []
+        for item_id in sorted(by_item):
+            ranked = sorted(by_item[item_id], key=lambda row: (row["completion_tokens"], row["id"]))
+            picked += ranked[: args.per_item]
+            left_out["longer pass of a picked item"] += len(ranked[args.per_item :])
+        return picked, left_out
+
+    first, first_left = shortest(read_jsonl(args.consolidated / "first_round_passes.jsonl"))
+    second, second_left = shortest(read_jsonl(args.consolidated / "round2_passes.jsonl"))
+    args.out.mkdir(parents=True, exist_ok=True)
+    _write_atomic(args.out / "selected_first_round.jsonl", first)
+    _write_atomic(args.out / "selected_round2.jsonl", second)
+    summary = {
+        "settings": {k: getattr(args, k) for k in ("max_pass_rate", "max_completion_tokens", "per_item")},
+        "hard_items": len(hard),
+        "first_round": {"picked": len(first), "left_out": dict(first_left)},
+        "round2": {"picked": len(second), "left_out": dict(second_left)},
+        "items_covered": len({r["item_id"] for r in first} | {r["item_id"] for r in second}),
+    }
+    (args.out / "selection.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary, indent=1))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -428,7 +500,15 @@ def main() -> None:
     sub.set_defaults(handler=consolidate)
     sub.add_argument("--runs", type=Path, nargs="+", required=True)
     sub.add_argument("--followups", type=Path, required=True)
+    sub.add_argument("--extra", nargs="*", default=[], help="<dir>:<tag> of later first-round sampling runs")
     sub.add_argument("--out", type=Path, required=True)
+    sub = commands.add_parser("select")
+    sub.set_defaults(handler=select)
+    sub.add_argument("--consolidated", type=Path, required=True, help="the output directory of `consolidate`")
+    sub.add_argument("--out", type=Path, required=True)
+    sub.add_argument("--max-pass-rate", type=float, default=0.75, help="keep items passed at most this share of tries")
+    sub.add_argument("--max-completion-tokens", type=int, default=3000, help="drop longer passes")
+    sub.add_argument("--per-item", type=int, default=1, help="shortest passes kept per item and round")
     sub = commands.add_parser("hard-prompts")
     sub.set_defaults(handler=hard_prompts)
     sub.add_argument("--runs", type=Path, nargs="+", required=True)

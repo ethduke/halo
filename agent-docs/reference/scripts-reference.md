@@ -12,7 +12,7 @@ Both training images set `PYTHONPATH=/workspace` and the Makefile passes it into
 
 A tool script parses its flags and calls its driver in `halo/`, which holds the logic; the tests exercise the driver and reach a script only through its parser or `main()`. The checkpoint tools' drivers are in `halo/checkpoint/tools/` (`fp8_dequant.py` serves both the GLM-5 and the Mistral 3/4 converters), the dataset tools' in `halo/data/`, the generation, scoring and environment tools' in `halo/entrypoints/`, and the code-contests test compaction is `halo/environments/tasks/coding/suite_compaction.py`.
 
-Six kinds of script keep their logic. A training script assembles its run around the trainer, its driver. The two Gradio playgrounds are the app. `nvlink_health.py` and the `scripts/docs/` checks import no `halo` module, so they run on the bare host. `trace_report.py` hands its traces to TraceLens's report generators. `benchmark_dsa_attention.py` holds its own timing harness around the kernel it measures (`halo/models/attention/masked_matmul.py`). `create_whitecircle_policies.py` and `prepare_baxbench_prompts.py` define their logic in the script.
+Six kinds of script keep their logic. A training script assembles its run around the trainer, its driver. The two Gradio playgrounds are the app. `nvlink_health.py`, the `scripts/docs/` checks and the [Lean proof checker](#lean-proof-checks) import no `halo` module, so they run on the bare host. `trace_report.py` hands its traces to TraceLens's report generators. `benchmark_dsa_attention.py` holds its own timing harness around the kernel it measures (`halo/models/attention/masked_matmul.py`). `create_whitecircle_policies.py` and `prepare_baxbench_prompts.py` define their logic in the script.
 
 Importing `halo` sets the root logger to WARNING and adds a stdout handler when the root has none (`halo/log.py`). A script's own logging setup runs when the script runs, not at import: a tool's `main()` calls `configure_cli_logging`, the three async CLIs through `run_async_cli`, and a training script calls `configure_training_logging` as it parses its arguments; `regrade_trajectories.py` and the two Gradio apps leave the WARNING root.
 
@@ -240,7 +240,7 @@ Every tool here refuses an input it cannot express, rather than writing a plausi
 |--------|-------------|
 | `scripts/before_training/prepare_dataset.py` | Pre-process SFT or raw-text datasets: tokenization, packing, sharding. `--mode chat` (default) applies the chat template; `--mode text` tokenizes `--text_field` directly and appends EOS per document — the (continued) pre-training path. The output holds `train` and `test` (an input with no `test` bakes its `validation` split as `test`); any other input split is left out with a warning. A `--conversation_field` / `--text_field` / `--tools_field` / `--reasoning_effort_field` / `--images_field` the run reads but a baked split does not carry is refused before tokenization |
 | `scripts/before_training/score_offline_grpo.py` | Write an offline-GRPO JSONL's `rewards` with a training YAML's `rewards` list, through the online arm's reward functions; a completion a term left unscored is dropped and counted ([White Circle → Offline GRPO](../training-methods/grpo/rewards/whitecircle.md#offline-grpo)) |
-| `scripts/before_training/create_whitecircle_policies.py` | Create the policy sets of a JSON file in a White Circle environment, select them with the `halo-grpo` condition, and print the matching `rewards:` block. A same-named policy is reused when its rules match and replaced when `halo-grpo` alone selects it; any other stops the run before a write. `--dry-run` prints what a run would reuse, replace and create ([White Circle](../training-methods/grpo/rewards/whitecircle.md)) |
+| `scripts/before_training/create_whitecircle_policies.py` | Create the policy sets of a JSON file in a White Circle environment, select them with the `halo-grpo` condition, and print the matching `rewards:` block. Policies judge assistant output only, including tool calls, because the scorer marks tool calls as assistant output. A same-named policy is reused when it is active in `prod` mode and matches the file's rules and that targeting. An active policy that only `halo-grpo` selects whose rules match but whose targeting or mode differs is updated in place, keeping its id. A same-named policy that only `halo-grpo` selects whose rules changed or that is inactive is deleted and recreated with a new id, breaking any running job using the old id, so copy the printed block again; any other differing same-named policy stops the run before a write, and policies the file no longer names are detached and kept. `--dry-run` prints the condition action, affected environments, and policies to reuse, update, replace, create or drop ([White Circle](../training-methods/grpo/rewards/whitecircle.md)) |
 | `scripts/before_training/prepare_baxbench_prompts.py` | Write BaxBench's single-file backend tasks as GRPO prompts into `--output-dir`: `train.jsonl` and `heldout.jsonl`, split by scenario so the held-out apps are ones training never saw (`--heldout-scenarios`, default 8 of 28; `--seed` of the split, default 0) |
 | `scripts/before_training/s3.py` | CLI over the S3 transport: `push`, `download`, `list`, `exists`, `delete` a folder at a bare key under `--bucket` (default `HALO_S3_DEFAULT_BUCKET`) or at a full `s3://bucket/key` URI. `delete` removes ONE object; `--recursive/-r` is opt-in for a whole prefix. `push` and `download` refuse an existing destination unless `--overwrite`. See [S3 Utilities](../data/s3-utilities.md) |
 | `scripts/before_training/deduplicate_dataset.py` | FAISS-based semantic deduplication. Keyed on `--text_field` alone: two rows with the same text collapse to one however they differ elsewhere, so an images column does **not** make them distinct — deduplicate a VLM dataset before pairing its images, or on a field that carries the difference. `--dataset` is a Hub dataset id, an `s3://` URI, a local data file or a `save_to_disk` directory, read at `--config`/`--split` like the eval CLIs' (`load_dataset_split`), and `--output_path` a local path |
@@ -305,6 +305,50 @@ Throughput benchmarks live under `tests/gpu/profiling/`, grouped by what they me
 ```bash
 make bench BAND=1
 torchrun --nproc_per_node=8 tests/gpu/profiling/benchmark_smpo_ep.py --ep 8 --cp 2
+```
+
+## Lean proof checks
+
+`scripts/environments/lean/` checks repaired Lean 4 proofs on a CPU host: the images ship no Lean, and importing `halo` would need torch. It runs with the host's Python and `PYTHONPATH=.` from the repo root, and needs `elan` and `git`.
+
+| Script | Description |
+|--------|-------------|
+| `scripts/environments/lean/setup_toolchain.py` | Install one pinned profile under `--root`: the toolchain into `--elan_home` (default `<root>/elan`, so `~/.elan`'s default stays), the project at its pin with Mathlib's prebuilt cache (`lake exe cache get`), and the Lean REPL built for that toolchain; writes `<root>/<profile>/install.json`. It never builds Mathlib: it stops unless `lake build --no-build Mathlib` holds after the download. `--project` adopts a checkout already at the pin instead of fetching one |
+| `scripts/environments/lean/check_proofs.py` | Check the JSONL rows of `--input` and write one verdict per row to `--output`, in completion order with the input `index`, plus a summary on stderr. `--candidate_field` (default `candidate`) holds the proof or a model response, whose last fenced Lean block is checked (a Lean file whose markdown fences sit only in its comments is checked whole); a response cut at the token limit inside a Lean block is graded on that unclosed final draft and its verdict carries `cut_off: true`. The statement to keep comes from `--reference_field`, by default `correct_proof` and else `incorrect_proof`, and the target is `--target_field` (default `target`) or the reference's last theorem or lemma. `--workers` REPL processes (as many as the memory budget holds, at most one per CPU), `--timeout` per candidate (120 s), `--memory_limit_mb` footprint cap per REPL (8192), `--memory_budget_mb` the REPLs may hold together (half the RAM the process may use: the host's, or a cgroup v2 container's limit below it), `--max_commands_per_repl` before a restart (200). See [Memory](#memory) |
+
+The profiles (`toolchains.py`):
+
+| Profile | Lean | Project | Mathlib | REPL tag |
+|---|---|---|---|---|
+| `v4.33.1` | `v4.33.1` | `google-deepmind/formal-conjectures` @ `9097e2f` | `0df444a` | `v4.33.0` |
+| `v4.22.0-rc4` | `v4.22.0-rc4` | `leanprover-community/mathlib4` @ `928758ac` (tag `v4.22.0-rc4`), APRIL's toolchain | `928758ac` | `v4.22.0-rc4` |
+
+Each REPL imports one header and reuses its environment for every row under it; a row with a different header restarts the REPL ([Memory](#memory) says why). A file with no import line gets Lean Workbook's header (`import Mathlib`, `import Aesop`, `set_option maxHeartbeats 400000`, `open BigOperators Real Nat Topology Rat`; `--default_header` replaces it). APRIL's Workbook rows carry no header and need its `open`s: under the bare `import Mathlib` that APRIL's own checker prepends, 61 of the 1,835 gold test proofs fail. Every row gets both verdicts:
+
+- `compiles`: no error-severity message, within the timeout and the memory cap.
+- `paper_pass`: `compiles`, and the target is declared, so a draft cut before its theorem fails. This is APRIL's rule plus that check, under which `sorry`, `native_decide` and a changed statement all pass.
+- `strict_pass`: the paper rule, and also no `sorry` or `admit`; `#print axioms` on the target names only `propext`, `Classical.choice` and `Quot.sound`; the target is still a `theorem` or `lemma` whose elaborated type (`#check` under `pp.all` and `pp.fullNames` with `_root_.` dropped, so an `open` in either header cannot change it; binder names and kinds included) equals the reference's; and the candidate adds no `axiom`, `opaque`, meta command (`#eval`, `run_cmd`, `elab`, …), `debug.*` or `trust` option, or definition-like command (`def`, `instance`, `notation`, …) that is missing from the reference or differs from it in its text.
+
+A verdict also holds `failures` (`check` and `detail` per failure, the paper ones included), `messages` (line numbers in the candidate's own text), `axioms`, `seconds` for the candidate and its probe, `reference_seconds` and `header_added`. The reference is elaborated only up to the target's statement, with its proof replaced by `sorry`; the cut is the first top-level `:=` that no `let` or `have` in the statement owns. REPL commands run with Lean's default options, not a lakefile's `leanOptions`.
+
+### Memory
+
+A REPL's first import maps the module files and shares them with every other REPL, so it holds under 1 GB of its own once Mathlib is loaded. A second import in the same process copies every module it loads into the process's own memory instead: 6 to 8 GB for all of Mathlib, 3 to 4 GB for `Mathlib.Tactic`. Model responses carry many distinct import lines, so a REPL that kept each one's environment grew past 30 GB, and four of them exhausted a 32 GB laptop until the kernel watchdog restarted it. Hence one header per REPL.
+
+A proof can still allocate without bound within its timeout, so the checker also reads each REPL's footprint ten times a second while a command runs: its private memory in RAM, compressed or swapped (macOS `phys_footprint`; Linux anonymous RSS plus swap, or all of RSS where the kernel does not split it, as under gVisor). `ps` RSS would not do: it drops the pages macOS compresses under pressure, and it counts the Mathlib files every REPL maps and shares.
+
+- A REPL past `--memory_limit_mb` is killed and its row fails with `memory_limit`.
+- While the host reports memory pressure (macOS warn or critical, Linux under a tenth of its RAM available), the run's largest REPL is killed and its row fails with `memory_pressure`. That verdict says the host ran short, not the candidate, so rerun those rows on a quieter host.
+- A run whose `--workers` × `--memory_limit_mb` exceeds `--memory_budget_mb` is refused before any REPL starts, naming the worker count that fits. The default budget reads a container's own cgroup limit but not a cgroup nested below it (a Slurm job, a systemd scope): pass `--memory_budget_mb` there.
+- A run where any row gets no verdict, because a worker stopped on an error, exits non-zero.
+
+The summary on stderr reports each worker's `peak_footprint_mb` and `repl_starts`, which counts the restarts for a new header.
+
+```bash
+PYTHONPATH=. python3.12 scripts/environments/lean/setup_toolchain.py --root ~/halo-lean --profile v4.22.0-rc4
+PYTHONPATH=. python3.12 scripts/environments/lean/check_proofs.py --root ~/halo-lean --profile v4.22.0-rc4 \
+    --input generations.jsonl --output verdicts.jsonl --candidate_field response
+HALO_TEST_LEAN_ROOT=~/halo-lean python3.12 -m pytest tests/cpu/lean
 ```
 
 ## Docs scripts
