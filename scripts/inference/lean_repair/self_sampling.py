@@ -10,6 +10,7 @@ verdicts come from the strict checker; every file lives in run directories outsi
     python self_sampling.py check-input --run <dir> --tag k4       # then the strict check writes k4.verdicts.jsonl
     python self_sampling.py followups --run <dir>                  # writes fu.requests.jsonl; generate and check it
     python self_sampling.py consolidate --runs <dir> [<dir> ...] --followups <dir> --out <dir>
+    python self_sampling.py select --consolidated <dir> --out <dir> [--max-pass-rate 0.75 --max-completion-tokens 3000]
 """
 
 import argparse
@@ -262,6 +263,10 @@ def consolidate(args: argparse.Namespace) -> None:
     _write_atomic(args.out / "first_round_passes.jsonl", first_passes)
     _write_atomic(args.out / "round2_passes.jsonl", second_passes)
     _write_atomic(args.out / "grpo_groups.jsonl", groups)
+    _write_atomic(
+        args.out / "item_pass_counts.jsonl",
+        [{"item_id": i, "passes": sum(ok for _, ok in first[i]), "graded": len(first[i])} for i in sorted(first)],
+    )
     no_pass = {i for i, answers in first.items() if not any(ok for _, ok in answers)}
     per_item = collections.Counter(p["item_id"] for p in first_passes if p["fits_token_cap"])
     by_type = collections.defaultdict(lambda: [0, 0])
@@ -291,6 +296,47 @@ def consolidate(args: argparse.Namespace) -> None:
         "first_round_pass_rate_by_type": {t: round(p / n, 3) for t, (p, n) in sorted(by_type.items())},
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary, indent=1))
+
+
+def select(args: argparse.Namespace) -> None:
+    """SFT picks from a consolidated directory: on each item whose first-round pass rate is at most
+    `--max-pass-rate`, its `--per-item` shortest passes of at most `--max-completion-tokens`, from the first round
+    and, apart, from the second. An item the base model nearly always solves teaches little, and a short pass keeps
+    the answer inside the eval's token cap. First-round picks keep the generation fields `build_sft_rows.py
+    --self-passes` reads."""
+    counts = {r["item_id"]: r for r in read_jsonl(args.consolidated / "item_pass_counts.jsonl")}
+    hard = {i for i, r in counts.items() if r["passes"] <= args.max_pass_rate * r["graded"]}
+
+    def shortest(rows: list[dict]) -> tuple[list[dict], collections.Counter]:
+        left_out, by_item = collections.Counter(), collections.defaultdict(list)
+        for row in rows:
+            if row["item_id"] not in hard:
+                left_out["item solved too often"] += 1
+            elif row["completion_tokens"] > args.max_completion_tokens or not row["fits_token_cap"]:
+                left_out["too long"] += 1
+            else:
+                by_item[row["item_id"]].append(row)
+        picked = []
+        for item_id in sorted(by_item):
+            ranked = sorted(by_item[item_id], key=lambda row: (row["completion_tokens"], row["id"]))
+            picked += ranked[: args.per_item]
+            left_out["longer pass of a picked item"] += len(ranked[args.per_item :])
+        return picked, left_out
+
+    first, first_left = shortest(read_jsonl(args.consolidated / "first_round_passes.jsonl"))
+    second, second_left = shortest(read_jsonl(args.consolidated / "round2_passes.jsonl"))
+    args.out.mkdir(parents=True, exist_ok=True)
+    _write_atomic(args.out / "selected_first_round.jsonl", first)
+    _write_atomic(args.out / "selected_round2.jsonl", second)
+    summary = {
+        "settings": {k: getattr(args, k) for k in ("max_pass_rate", "max_completion_tokens", "per_item")},
+        "hard_items": len(hard),
+        "first_round": {"picked": len(first), "left_out": dict(first_left)},
+        "round2": {"picked": len(second), "left_out": dict(second_left)},
+        "items_covered": len({r["item_id"] for r in first} | {r["item_id"] for r in second}),
+    }
+    (args.out / "selection.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary, indent=1))
 
 
@@ -324,6 +370,13 @@ def main() -> None:
     sub.add_argument("--runs", type=Path, nargs="+", required=True)
     sub.add_argument("--followups", type=Path, required=True)
     sub.add_argument("--out", type=Path, required=True)
+    sub = commands.add_parser("select")
+    sub.set_defaults(handler=select)
+    sub.add_argument("--consolidated", type=Path, required=True, help="the output directory of `consolidate`")
+    sub.add_argument("--out", type=Path, required=True)
+    sub.add_argument("--max-pass-rate", type=float, default=0.75, help="keep items passed at most this share of tries")
+    sub.add_argument("--max-completion-tokens", type=int, default=3000, help="drop longer passes")
+    sub.add_argument("--per-item", type=int, default=1, help="shortest passes kept per item and round")
     args = parser.parse_args()
     args.handler(args)
 
