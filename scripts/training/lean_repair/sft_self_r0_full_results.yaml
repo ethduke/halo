@@ -1,0 +1,30 @@
+# Measured 2026-12-04: modal_sft.py with sft_self_r0_full.yaml on one Modal B200 (Halo 1.3.0's blackwell image with
+# the two span files laid over it), then checkpoint-156 scored through modal_generate.py's transformers path and the
+# strict checker at 1b5d3e5d of lean-checker.
+training:
+  rows: 2635                      # the base model's own verified round-0 answers, at most two per prompt, 1,368 prompts
+  steps: 156                      # two passes, 16 packed rows of 8,192 tokens per step
+  train_seconds: 5680.1
+  wall_seconds: 5693.8
+  train_loss: 0.1707              # the mean over the run
+  peak_gpu_memory_mib: 90953
+  saved: checkpoint-78 and checkpoint-156 with the PEFT adapter
+  trained_tokens: 13803860        # num_unmasked_output_tokens_seen over two passes: reasoning and answer both train
+# All 194 provisional APRIL items (Lean 4.22.0-rc4), round 1, one seed, strict rule; none of their theorems is among
+# the training prompts.
+score_194:
+  tuned:                          # checkpoint-156, reasoning_effort low, at most 4,096 new tokens, batches of 32
+    passed: 71
+    wilson95: [30.1, 43.6]
+    failures: {does_not_compile: 51, cut_at_max_tokens: 72}
+    completion_tokens: {mean: 2748, median: 2913, p90: 4096}
+    answers_with_reasoning: 194
+    by_error_type: {lme: 17/45, mlme: 6/19, thme: 21/65, tme: 27/65}
+    generate_seconds: 6521.9
+  untuned: {passed: 81, passed_within_4096_tokens: 69}   # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
+  self_only_586: {passed: 73}     # sft_self_r0_only_results.yaml, the same cap
+  against_untuned_within_4096_tokens: {both_pass: 51, tuned_only: 20, untuned_only: 18}
+  against_self_only_586: {both_pass: 55, tuned_only: 16, other_only: 18}
+  passed_by_none_of_the_three: 93   # this adapter, self_only_586, and the untuned model at 16,384 tokens
+# More of the model's own answers moved nothing a 194-item score can show: 71, 73 and 69 within one cap. The share of
+# answers that run into the cap rose from 59 to 72 of 194.

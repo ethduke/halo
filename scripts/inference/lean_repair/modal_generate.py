@@ -335,6 +335,7 @@ def generate(
     limit: int = 0,
     adapter: str = "",
     max_tokens: int = 0,
+    batch_size: int = 0,
 ) -> None:
     settings = yaml.safe_load(Path(config).read_text())
     settings.update(settings.pop("models")[model_key])
@@ -342,6 +343,8 @@ def generate(
         settings["adapter"] = adapter
     if max_tokens:
         settings["max_tokens"] = max_tokens
+    if batch_size:
+        settings["batch_size"] = batch_size
     settings["partial_name"] = f"{model_key}.{Path(requests).parent.name}.{Path(output).name}"
     rows = [json.loads(line) for line in Path(requests).read_text().splitlines() if line.strip()]
     start = time.monotonic()

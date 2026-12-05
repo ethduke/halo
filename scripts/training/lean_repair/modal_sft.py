@@ -43,7 +43,7 @@ if modal.is_local():  # the container holds this file alone, with no checkout ar
 
 
 # No retries: a run that cannot start must fail once, not hold a GPU in a loop.
-@app.function(image=image, gpu="B200", cpu=16, volumes={VOLUME_ROOT: volume}, timeout=2 * 3600, retries=0)
+@app.function(image=image, gpu="B200", cpu=16, volumes={VOLUME_ROOT: volume}, timeout=4 * 3600, retries=0)
 def train(run: str, recipe: str, overrides: dict, overlay: bool) -> dict:
     """Train `recipe` (a path inside the image's /workspace) with `overrides` laid over its keys; the checkpoint
     and the log go to the volume under sft/<run>. `overlay` first replaces OVERLAY_FILES in the Halo the image
