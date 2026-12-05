@@ -143,5 +143,43 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
     assert summary["round2"]["dropped_attempt_now_passes"] == 1
 
 
+def test_select_keeps_the_shortest_pass_of_each_hard_item(tmp_path):
+    consolidated, out = tmp_path / "consolidated", tmp_path / "out"
+    consolidated.mkdir()
+    _write(
+        consolidated / "item_pass_counts.jsonl",
+        [
+            {"item_id": "hard", "passes": 2, "graded": 8},
+            {"item_id": "easy", "passes": 8, "graded": 8},
+            {"item_id": "none", "passes": 0, "graded": 8},
+        ],
+    )
+
+    def passed(answer_id, tokens, fits=True):
+        return {"id": answer_id, "item_id": answer_id.split("#")[0], "content": "c", "reasoning": "r",
+                "completion_tokens": tokens, "fits_token_cap": fits}  # fmt: skip
+
+    _write(
+        consolidated / "first_round_passes.jsonl",
+        [
+            passed("hard#0", 3500),
+            passed("hard#3", 900),
+            passed("hard#4", 1100),
+            passed("hard#5", 400, fits=False),
+            passed("easy#0", 100),
+        ],
+    )
+    _write(consolidated / "round2_passes.jsonl", [passed("none#1.r2", 1200), passed("none#2.r2", 5000)])
+    self_sampling.select(
+        argparse.Namespace(
+            consolidated=consolidated, out=out, max_pass_rate=0.75, max_completion_tokens=3000, per_item=1
+        )
+    )
+    assert [r["id"] for r in _read(out / "selected_first_round.jsonl")] == ["hard#3"]
+    assert [r["id"] for r in _read(out / "selected_round2.jsonl")] == ["none#1.r2"]
+    left_out = json.loads((out / "selection.json").read_text())["first_round"]["left_out"]
+    assert left_out == {"item solved too often": 1, "too long": 2, "longer pass of a picked item": 1}
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
