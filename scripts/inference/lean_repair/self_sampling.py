@@ -346,7 +346,7 @@ def hard_passes(args: argparse.Namespace) -> None:
     """Gather the graded answers of a hard-prompts run's `--tags` into `hard_passes.jsonl`, rows as in
     `first_round_passes.jsonl`, and `summary.json`; a tag not yet checked is an error, not a silent gap."""
     items = {r["id"]: r for r in read_jsonl(args.run / "items.jsonl")}
-    answers, passes, skipped = collections.defaultdict(list), [], collections.Counter()
+    answers, passes, skipped, cut_off = collections.defaultdict(list), [], collections.Counter(), 0
     for tag in args.tags:
         verdicts = {v["id"]: v for v in read_jsonl(args.run / f"{tag}.verdicts.jsonl")}
         for generation in read_jsonl(args.run / f"{tag}.generations.jsonl"):
@@ -354,7 +354,7 @@ def hard_passes(args: argparse.Namespace) -> None:
             if outcome is None:
                 skipped["refused" if "error" in generation else "ungradable"] += 1
                 continue
-            skipped["cut_off_at_max_tokens"] += generation.get("finish_reason") == "length"
+            cut_off += generation.get("finish_reason") == "length"
             item = items[_item_id(generation["id"])]
             answers[item["id"]].append(outcome)
             if outcome:
@@ -389,6 +389,7 @@ def hard_passes(args: argparse.Namespace) -> None:
         "prompts_newly_solved": no_pass["prompts_with_a_pass"],
         "no_prior_pass": no_pass,
         "one_prior_pass": one_pass,
+        "answers_cut_off_at_max_tokens": cut_off,
         "not_graded": dict(skipped),
         "passes_by_error_type": by_type(passes),
         "prompts_newly_solved_by_error_type": by_type([items[i] for i in solved]),
