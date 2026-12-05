@@ -124,6 +124,12 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
         followups / "fu.generations.jsonl",
         [_answer("unsolved#0.r2", "rfl"), _answer("mixed#1.r2", "bad"), _answer("solved#0.r2", "rfl")],
     )
+    # the feedback a request showed stays the row's feedback, whatever a later regrade of its attempt says
+    sent = [{"role": "assistant", "content": "attempt tactic0"}, {"role": "user", "content": "sent: unknown tactic"}]
+    _write(
+        run / "fu.requests.jsonl",
+        [{"id": i, "messages": sent} for i in ("unsolved#0.r2", "mixed#1.r2", "solved#0.r2")],
+    )
     # solved#0 passes on the first round, so a second-round pass answering its old feedback must not become a row
     _write(
         followups / "fu.verdicts.jsonl",
@@ -135,7 +141,7 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
     assert [c["reward"] for c in groups[0]["completions"]] == [1, 0, 0, 0]
     second = _read(out / "round2_passes.jsonl")
     assert [p["id"] for p in second] == ["unsolved#0.r2"]
-    assert "tactic0" in second[0]["attempt1"] and "unknown tactic" in second[0]["feedback"]
+    assert second[0]["attempt1"] == "attempt tactic0" and second[0]["feedback"] == "sent: unknown tactic"
     summary = json.loads((out / "summary.json").read_text())
     assert summary["first_round"]["passes"] == 5
     assert summary["first_round"]["items_with_no_pass"] == 1
@@ -153,6 +159,7 @@ def test_consolidate_adds_a_later_runs_answers_to_the_same_items(tmp_path):
     _write(later / "hard.verdicts.jsonl", [_verdict("unsolved#8", True), _verdict("unsolved#9", False)])
     _write(followups / "fu.generations.jsonl", [])
     _write(followups / "fu.verdicts.jsonl", [])
+    _write(run / "fu.requests.jsonl", [])
     self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out, extra=[f"{later}:hard"]))
     assert _read(out / "item_pass_counts.jsonl") == [{"item_id": "unsolved", "passes": 1, "graded": 6}]
     assert [p["id"] for p in _read(out / "first_round_passes.jsonl")] == ["unsolved#8"]

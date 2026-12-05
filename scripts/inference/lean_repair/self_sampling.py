@@ -209,7 +209,8 @@ def _run_and_tag(spec: str) -> tuple[Path, str]:
 def consolidate(args: argparse.Namespace) -> None:
     """Gather every graded answer of `--runs` (k4) and `--followups` (fu) into first-round passes, second-round
     passes with the attempt and feedback they answered, GRPO groups (items whose first-round answers both passed and
-    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker. `--extra` adds
+    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker. A second-round
+    row carries the attempt and feedback its request showed, read from each run's `fu.requests.jsonl`. `--extra` adds
     first-round answers to the same items from later sampling runs, each as `<dir>:<tag>` for its
     `<tag>.generations.jsonl` and `<tag>.verdicts.jsonl`; their answer ids must not repeat an earlier run's."""
     items, generations, verdicts = {}, {}, {}
@@ -224,6 +225,8 @@ def consolidate(args: argparse.Namespace) -> None:
             )
         generations |= {g["id"]: g for g in answers}
         verdicts |= {v["id"]: v for v in read_jsonl(run / f"{tag}.verdicts.jsonl")}
+    # What each second-round request actually showed the model; a later regrade must not rewrite its feedback.
+    sent = {r["id"]: r["messages"] for run in args.runs for r in read_jsonl(run / "fu.requests.jsonl")}
     generations |= {g["id"]: g for g in read_jsonl(args.followups / "fu.generations.jsonl")}
     verdicts |= {v["id"]: v for v in read_jsonl(args.followups / "fu.verdicts.jsonl")}
     first, second = collections.defaultdict(list), collections.defaultdict(list)
@@ -256,11 +259,14 @@ def consolidate(args: argparse.Namespace) -> None:
                 if _graded(generations[attempt], verdicts.get(attempt)):
                     false_feedback += 1
                     continue
+                if answer_id not in sent:
+                    raise ValueError(f"no fu.requests.jsonl row of --runs sent the second-round answer {answer_id}")
+                *_, shown_attempt, shown_feedback = sent[answer_id]
                 second_passes.append(
                     {
                         **answer_row(answer_id),
-                        "attempt1": generations[attempt].get("content") or "",
-                        "feedback": feedback_message(generations[attempt], verdicts.get(attempt)),
+                        "attempt1": shown_attempt["content"],
+                        "feedback": shown_feedback["content"],
                     }
                 )
     groups = [
