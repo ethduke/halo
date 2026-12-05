@@ -1,0 +1,44 @@
+# More first-round sampling of the round-0 prompts base Inkling-2-Mini rarely solved, measured 2026-12-04 and 05:
+# the same route and settings as self_sampling_results.yaml (inkling2-mini-hf-low of base_rate.yaml: the HF router to
+# DeepInfra, reasoning_effort low, temperature 0.6, top_p 0.95, max_tokens 16384), graded by lean-checker 1b5d3e5d's
+# strict rule on Modal (scripts/before_training/lean_repair/modal_check_answers.py). Outputs live outside the
+# repository, under ~/lean-repair/round0-hard (items, requests, generations, verdicts, hard_passes.jsonl, summary.json).
+prompts:                       # self_sampling.py hard-prompts --seed 20261206, from round 0's pilot, main and followups
+  no_prior_pass: 550           # 0 passes of 4 first-round answers; 16 more answers each
+  one_prior_pass: 74           # 1 pass of 8 (73) or of 4 (1); 8 more answers each
+runs:
+  pilot:                       # 100 prompts drawn with the seed: 90 with no prior pass, 10 with one
+    requests: 1520
+    seed_offsets: {first half: 600000, second half: 650000}
+    no_prior_pass_prompts_solved: 32
+  rest:
+    requests: 7872
+    seed_offsets: {first third: 700000, second third: 750000, last third: 800000}
+results:                       # hard-passes --tags pilot rest; ungradable answers (the REPL hit its memory cap) excluded
+  prompts_sampled: 624
+  answers: 9386
+  answers_cut_off_at_max_tokens: 781   # counted as fails
+  ungradable_answers: 6
+  strict_passes: 751
+  within_8192_tokens: 564      # prompt plus completion, by the API's token counts
+  no_prior_pass:
+    answers: 8794
+    strict_passes: 642
+    within_8192_tokens: 490
+    prompts_newly_solved: 208
+    prompts_with_a_pass_within_8192_tokens: 171
+  one_prior_pass:
+    answers: 592
+    strict_passes: 109
+    within_8192_tokens: 74
+    prompts_with_a_new_pass: 50
+    prompts_with_a_pass_within_8192_tokens: 41
+  passes_by_type: {april/lme: 82, april/mlme: 107, april/thme: 159, april/tme: 91,
+                   mutant/rename: 98, mutant/thme: 122, mutant/tme: 92}
+  prompts_newly_solved_by_type: {april/lme: 25, april/mlme: 30, april/thme: 36, april/tme: 33,
+                                 mutant/rename: 29, mutant/thme: 33, mutant/tme: 22}
+  prompts_sampled_by_type: {april/lme: 100, april/mlme: 104, april/thme: 96, april/tme: 67,
+                            mutant/rename: 106, mutant/thme: 80, mutant/tme: 71}
+cost_usd:                      # neither figure was read off a bill
+  sampling: 16.99              # 11.62 M prompt and 53.73 M completion tokens at DeepInfra's list price ($0.075 / $0.30 per M)
+  lean_checks: 2.5             # about 9,470 container seconds of 8 CPUs and 64 GB at Modal's list price
