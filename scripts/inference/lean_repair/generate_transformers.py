@@ -1,6 +1,8 @@
 """Answers chat requests with `model.generate` on one GPU inside the Halo image, for a model no engine serves:
 left-padded batches, one seed per batch, and no new batch once the model's `generate_budget_seconds` have passed, so
-fewer rows may come back. `--model` names a local checkpoint (a merged adapter) in place of the Hub id of the config.
+fewer rows may come back. `--model` names a local checkpoint (a merged adapter) in place of the Hub id of the config,
+`--adapter` a saved PEFT adapter loaded onto the model, and the model's `chat_template_args` reach the chat template
+(Inkling 2's `reasoning_effort`).
 
     python generate_transformers.py --requests r.jsonl --output g.jsonl --config base_rate.yaml --model-key inkling2-mini
 """
@@ -15,6 +17,7 @@ import torch
 import transformers
 import yaml
 
+from halo.checkpoint.tools.adapter_merge import apply_adapter
 from halo.model_loading.parallel.frozen_models import load_frozen_auxiliary_model
 
 ANSWER_MARKER = "<|content_text|>"  # Inkling 2 opens its answer with it, after the thinking message
@@ -52,11 +55,16 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True, help="sampling settings with a `models` table")
     parser.add_argument("--model-key", required=True)
     parser.add_argument("--model", default="", help="local checkpoint to load in place of the config's model")
+    parser.add_argument("--adapter", default="", help="saved PEFT adapter directory to load onto the model")
     parser.add_argument("--limit", type=int, default=0, help="answer only the first N requests")
+    parser.add_argument("--max-tokens", type=int, default=0, help="in place of the config's max_tokens")
+    parser.add_argument("--batch-size", type=int, default=0, help="in place of the model's batch_size")
     args = parser.parse_args()
 
     config = yaml.safe_load(args.config.read_text())
     config.update(config.pop("models")[args.model_key])
+    config["max_tokens"] = args.max_tokens or config["max_tokens"]
+    config["batch_size"] = args.batch_size or config["batch_size"]
     source = args.model or config["model"]
     requests = [json.loads(line) for line in args.requests.read_text().splitlines() if line.strip()]
     requests = requests[: args.limit] if args.limit else requests
@@ -66,6 +74,9 @@ def main() -> None:
     model = load_frozen_auxiliary_model(
         source, dtype=torch.bfloat16, trust_remote_code=False, reset_sinks=False, download_tag=None
     )
+    if args.adapter:
+        # Raises unless every saved tensor lands on the model.
+        model = apply_adapter(args.adapter, model, adapter_processor=None, base_processor=None, log=print)
     model.to("cuda").eval()
     tokenizer.padding_side = "left"
     if tokenizer.pad_token_id is None:
@@ -82,6 +93,7 @@ def main() -> None:
             inputs = tokenizer.apply_chat_template(
                 [r["messages"] for r in batch],
                 add_generation_prompt=True,
+                **config.get("chat_template_args", {}),
                 padding=True,
                 return_dict=True,
                 return_tensors="pt",
@@ -104,6 +116,8 @@ def main() -> None:
 
     summary = {
         "model": source,
+        "adapter": args.adapter,
+        "max_tokens": config["max_tokens"],
         "rows": done,
         "requests": len(requests),
         "load_seconds": round(ready - started, 1),
