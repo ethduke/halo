@@ -9,7 +9,7 @@ verdicts come from the strict checker; every file lives in run directories outsi
     bash run_chunked.sh <dir> k4 <seed offset>                     # then:
     python self_sampling.py check-input --run <dir> --tag k4       # then the strict check writes k4.verdicts.jsonl
     python self_sampling.py followups --run <dir>                  # writes fu.requests.jsonl; generate and check it
-    python self_sampling.py consolidate --runs <dir> [<dir> ...] --followups <dir> --out <dir>
+    python self_sampling.py consolidate --runs <dir> [<dir> ...] --followups <dir> --out <dir> [--extra <dir>:<tag> ...]
     python self_sampling.py select --consolidated <dir> --out <dir> [--max-pass-rate 0.75 --max-completion-tokens 3000]
 """
 
@@ -199,15 +199,31 @@ def followups(args: argparse.Namespace) -> None:
     print(json.dumps({"ungradable_items": len(ungradable), "topup": len(topup), "round2": len(round2)}))
 
 
+def _run_and_tag(spec: str) -> tuple[Path, str]:
+    run, _, tag = spec.rpartition(":")
+    if not run or not tag:
+        raise ValueError(f"--extra takes <dir>:<tag>, got {spec!r}")
+    return Path(run), tag
+
+
 def consolidate(args: argparse.Namespace) -> None:
     """Gather every graded answer of `--runs` (k4) and `--followups` (fu) into first-round passes, second-round
     passes with the attempt and feedback they answered, GRPO groups (items whose first-round answers both passed and
-    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker."""
+    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker. `--extra` adds
+    first-round answers to the same items from later sampling runs, each as `<dir>:<tag>` for its
+    `<tag>.generations.jsonl` and `<tag>.verdicts.jsonl`; their answer ids must not repeat an earlier run's."""
     items, generations, verdicts = {}, {}, {}
-    for run in args.runs:
-        items |= {r["id"]: r for r in read_jsonl(run / "items.jsonl")}
-        generations |= {g["id"]: g for g in read_jsonl(run / "k4.generations.jsonl")}
-        verdicts |= {v["id"]: v for v in read_jsonl(run / "k4.verdicts.jsonl")}
+    sources = [(run, "k4") for run in args.runs] + [_run_and_tag(spec) for spec in args.extra]
+    for run, tag in sources:
+        items |= {r["id"]: r for r in read_jsonl(run / "items.jsonl") if r["id"] not in items}
+        answers = read_jsonl(run / f"{tag}.generations.jsonl")
+        repeated = {g["id"] for g in answers} & set(generations)
+        if repeated:
+            raise ValueError(
+                f"{len(repeated)} answer ids of {run}:{tag} repeat an earlier run's, e.g. {min(repeated)}"
+            )
+        generations |= {g["id"]: g for g in answers}
+        verdicts |= {v["id"]: v for v in read_jsonl(run / f"{tag}.verdicts.jsonl")}
     generations |= {g["id"]: g for g in read_jsonl(args.followups / "fu.generations.jsonl")}
     verdicts |= {v["id"]: v for v in read_jsonl(args.followups / "fu.verdicts.jsonl")}
     first, second = collections.defaultdict(list), collections.defaultdict(list)
@@ -369,6 +385,7 @@ def main() -> None:
     sub.set_defaults(handler=consolidate)
     sub.add_argument("--runs", type=Path, nargs="+", required=True)
     sub.add_argument("--followups", type=Path, required=True)
+    sub.add_argument("--extra", nargs="*", default=[], help="<dir>:<tag> of later first-round sampling runs")
     sub.add_argument("--out", type=Path, required=True)
     sub = commands.add_parser("select")
     sub.set_defaults(handler=select)

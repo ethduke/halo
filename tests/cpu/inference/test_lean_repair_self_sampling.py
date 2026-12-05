@@ -129,7 +129,7 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
         followups / "fu.verdicts.jsonl",
         [_verdict("unsolved#0.r2", True), _verdict("mixed#1.r2", False), _verdict("solved#0.r2", True)],
     )
-    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out))
+    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out, extra=[]))
     groups = _read(out / "grpo_groups.jsonl")
     assert [g["item_id"] for g in groups] == ["mixed"]
     assert [c["reward"] for c in groups[0]["completions"]] == [1, 0, 0, 0]
@@ -141,6 +141,28 @@ def test_consolidate_keeps_grpo_groups_mixed_and_counts_second_round_rescues(tmp
     assert summary["first_round"]["items_with_no_pass"] == 1
     assert summary["round2"]["no_pass_items_rescued"] == 1
     assert summary["round2"]["dropped_attempt_now_passes"] == 1
+
+
+def test_consolidate_adds_a_later_runs_answers_to_the_same_items(tmp_path):
+    run, later, followups, out = tmp_path / "run", tmp_path / "later", tmp_path / "fu", tmp_path / "out"
+    for directory in (run, later, followups):
+        directory.mkdir()
+    _first_round(run, {"unsolved": [False] * 4})
+    _write(later / "items.jsonl", [_item("unsolved")])
+    _write(later / "hard.generations.jsonl", [_answer("unsolved#8", "rfl"), _answer("unsolved#9", "bad")])
+    _write(later / "hard.verdicts.jsonl", [_verdict("unsolved#8", True), _verdict("unsolved#9", False)])
+    _write(followups / "fu.generations.jsonl", [])
+    _write(followups / "fu.verdicts.jsonl", [])
+    self_sampling.consolidate(argparse.Namespace(runs=[run], followups=followups, out=out, extra=[f"{later}:hard"]))
+    assert _read(out / "item_pass_counts.jsonl") == [{"item_id": "unsolved", "passes": 1, "graded": 6}]
+    assert [p["id"] for p in _read(out / "first_round_passes.jsonl")] == ["unsolved#8"]
+    assert [len(g["completions"]) for g in _read(out / "grpo_groups.jsonl")] == [6]
+    # a later run that reuses an answer id would silently overwrite an earlier answer
+    _write(later / "hard.generations.jsonl", [_answer("unsolved#0", "rfl")])
+    with pytest.raises(ValueError, match="repeat"):
+        self_sampling.consolidate(
+            argparse.Namespace(runs=[run], followups=followups, out=out, extra=[f"{later}:hard"])
+        )
 
 
 def test_select_keeps_the_shortest_pass_of_each_hard_item(tmp_path):
