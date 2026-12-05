@@ -1,0 +1,18 @@
+# Reservoir repos the reservoir eval slice draws from: no training row may read them.
+CBirkbeck/uniform-sheafy-tate-domains-lean
+CloK-Lab/OpenGA
+JD-Jones-ASES/fs-formal
+JD-Jones-ASES/x-ray-lean
+alexeikolesnikov/lean-seminar
+anaxia-research/4Y-M
+catskillsresearch/scott_models
+cslib-community/fad
+kimihiro64/Robin1984
+micah541/kaczynski-mathematical-works
+mrdouglasny/OSforGFF
+mrdouglasny/bochner
+mrdouglasny/gaussian-field
+solanaqubits/leanbook
+subfish-zhou/goldbach-lean
+sweeneyde/1mfld
+zinan-huang/Ripple
