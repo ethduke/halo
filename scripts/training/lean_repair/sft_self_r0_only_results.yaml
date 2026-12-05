@@ -1,0 +1,59 @@
+# Measured 2026-12-04: modal_sft.py with sft_self_r0_only.yaml on one Modal B200 (Halo 1.3.0's blackwell image with
+# the two span files laid over it), then checkpoint-54 scored through modal_generate.py's transformers path and the
+# strict checker at 1b5d3e5d of lean-checker.
+training:
+  rows: 586                       # the self-r0 rows of sft_self_r0_axiom.yaml's file: the base model's own verified answers
+  steps: 54                       # three passes, 16 packed rows of 8,192 tokens per step
+  train_seconds: 1969.3
+  wall_seconds: 1982.4
+  train_loss: 0.1715              # the mean over the run
+  peak_gpu_memory_mib: 90733
+  saved: checkpoint-36 and checkpoint-54 with the PEFT adapter
+  trained_tokens: 4518870         # num_unmasked_output_tokens_seen over three passes: reasoning and answer both train
+# The first 64 of the 194 provisional APRIL items (Lean 4.22.0-rc4), round 1, one seed, strict rule: the items and
+# requests of sft_real_mutants_results.yaml.
+score:
+  tuned:                          # checkpoint-54, reasoning_effort low, at most 4,096 new tokens, batches of 32
+    passed: 27
+    wilson95: [30.9, 54.4]
+    failures: {does_not_compile: 21, cut_at_max_tokens: 16}
+    completion_tokens: {mean: 2446, median: 2278, p90: 4096, max: 4096}
+    answers_with_reasoning: 64
+    by_error_type: {lme: 6/11, mlme: 0/5, thme: 11/26, tme: 10/22}
+    load_seconds: 85.7
+    generate_seconds: 1631.9
+  # The 16 answers cut at 4,096 tokens sampled again with at most 8,192 (one batch, its own seed), the other 48 kept.
+  tuned_cap_8192:
+    resampled: 16
+    resampled_passed: 3           # thme-639, thme-678, tme-78
+    resampled_failures: {does_not_compile: 8, cut_at_max_tokens: 5}
+    passed: 30                    # 27 and those 3
+    wilson95: [35.2, 58.9]
+    generate_seconds: 1903.0
+  untuned: {passed: 28, passed_within_4096_tokens: 23, passed_within_8192_tokens: 27}   # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
+  first_adapter: {passed: 26}     # sft_real_mutants_results.yaml
+  second_adapter: {passed: 24}    # sft_self_r0_axiom_results.yaml
+  third_adapter: {passed: 22}     # sft_self_r0_axiom_reasoned_results.yaml
+  against_untuned: {both_pass: 22, tuned_only: 5, untuned_only: 6}
+  against_first_adapter: {both_pass: 20, tuned_only: 7, first_only: 6}
+  against_second_adapter: {both_pass: 16, tuned_only: 11, second_only: 8}
+  against_third_adapter: {both_pass: 15, tuned_only: 12, third_only: 7}
+# The adapter keeps the base model's reasoning at effort low, and a quarter of its answers run into the 4,096-token
+# cap the earlier adapters never reached. The intervals of all five counts overlap.
+# All 194 provisional APRIL items, round 1: the 64 above and the other 130 generated the same way (the last 34 in
+# batches of 12, after a batch of 32 with a long prompt ran out of memory).
+score_194:
+  tuned:                          # checkpoint-54, reasoning_effort low, at most 4,096 new tokens
+    passed: 73
+    wilson95: [31.1, 44.6]
+    failures: {does_not_compile: 62, cut_at_max_tokens: 59}
+    completion_tokens: {mean: 2662, median: 2733.5, p90: 4096}
+    answers_with_reasoning: 194
+    by_error_type: {lme: 17/45, mlme: 5/19, thme: 20/65, tme: 31/65}
+  untuned:                        # inkling2-mini-hf-low: hosted, 16,384 new tokens, other seeds
+    passed: 81
+    passed_within_4096_tokens: 69
+    passed_within_8192_tokens: 78
+    by_error_type: {lme: 21/45, mlme: 5/19, thme: 24/65, tme: 31/65}
+  against_untuned: {both_pass: 59, tuned_only: 14, untuned_only: 22}
+  against_untuned_within_4096_tokens: {both_pass: 55, tuned_only: 18, untuned_only: 14}
