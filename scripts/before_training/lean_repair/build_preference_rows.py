@@ -1,0 +1,200 @@
+"""Build Halo DPO rows that prefer Mini's short verified repair over its own long one, from round-0 self-sampling.
+
+Per round-0 item, one pair: `chosen` is the item's shortest strict first-round pass that carries reasoning and spends at
+most `--max-chosen-tokens` completion tokens; `rejected` is the item's longest finished first-round answer (passed or
+failed) over `--min-rejected-tokens`. Rejected answers are finished, never cut at the sampling cap: Halo drops a pair
+whose reply holds only reasoning, and DPO's `max_length` cuts the long side to its opening tokens anyway. Every input
+is read-only; the rows and a summary go to `--out`.
+
+    python -m scripts.before_training.lean_repair.build_preference_rows --consolidated <dir> \
+        --items <items.jsonl>... --generations <generations.jsonl>... --tokenizer <dir or Hub id> --effort low \
+        --out <dir> [--heldout-groups <file>...] [--heldout-items <eval.jsonl.gz>...] [--max-chosen-tokens 3000] [--min-rejected-tokens 4096] \
+        [--min-pass-rate 0.0]
+"""
+
+import argparse
+import collections
+import json
+from pathlib import Path
+
+from transformers import AutoTokenizer
+
+from scripts.before_training.lean_repair.build_sft_rows import (
+    LENGTH_QUANTILES,
+    SELF_SOURCE,
+    SPECIAL_TOKEN,
+    RepairChain,
+    drop_heldout_statements,
+    eval_group,
+    eval_item,
+    load_group_lists,
+    load_heldout_statements,
+    quantile,
+    reject_heldout_groups,
+    validate_efforts,
+)
+from scripts.inference.lean_repair.repair_rounds import is_malformed, read_jsonl, write_jsonl
+
+PASS_RATE_BANDS = (0.25, 0.5, 0.75, 1.0)
+
+
+def _answer(generation: dict, answer_id: str, passed: bool) -> dict:
+    return {
+        "id": answer_id,
+        "passed": passed,
+        "completion_tokens": generation["completion_tokens"],
+        "content": SPECIAL_TOKEN.sub("", generation["content"] or "").strip(),
+        "reasoning": SPECIAL_TOKEN.sub("", generation.get("reasoning") or "").strip(),
+    }
+
+
+def graded_answers(consolidated: Path, generations: dict[str, dict]) -> dict[str, list[dict]]:
+    """Every graded first-round answer of each item that passed at least once: its passes from
+    `first_round_passes.jsonl` and, for an item that also failed, its failures from `grpo_groups.jsonl`. Raises on an
+    answer no `--generations` file holds, since its length and finish reason would be unknown."""
+    answers: dict[str, dict[str, dict]] = collections.defaultdict(dict)
+    rows = [(row["item_id"], row["id"], True) for row in read_jsonl(consolidated / "first_round_passes.jsonl")]
+    for group in read_jsonl(consolidated / "grpo_groups.jsonl"):
+        rows += [(group["item_id"], c["id"], bool(c["reward"])) for c in group["completions"] if not c["reward"]]
+    missing = sorted(answer_id for _, answer_id, _ in rows if answer_id not in generations)
+    if missing:
+        raise ValueError(
+            f"{len(missing)} graded answers are in no --generations file (e.g. {missing[0]}); pass every run's "
+            "first-round and top-up generations."
+        )
+    for item_id, answer_id, passed in rows:
+        generation = generations[answer_id]
+        if passed or not is_malformed(generation):
+            answers[item_id][answer_id] = _answer(generation, answer_id, passed)
+    return {item_id: list(by_id.values()) for item_id, by_id in answers.items()}
+
+
+def pick_pair(answers: list[dict], max_chosen: int, min_rejected: int) -> tuple[dict, dict] | None:
+    """The shortest reasoned pass within `max_chosen` tokens and the longest answer over `min_rejected`, or None."""
+    chosen = [a for a in answers if a["passed"] and a["reasoning"] and a["completion_tokens"] <= max_chosen]
+    rejected = [a for a in answers if a["completion_tokens"] > min_rejected]
+    if not chosen or not rejected:
+        return None
+    return (
+        min(chosen, key=lambda a: (a["completion_tokens"], a["id"])),
+        max(rejected, key=lambda a: (a["completion_tokens"], a["id"])),
+    )
+
+
+def _chain(item: dict, answer: dict) -> RepairChain:
+    return RepairChain(
+        id=f"{SELF_SOURCE}/{answer['id']}",
+        source=SELF_SOURCE,
+        slice=item["error_type"],
+        group=eval_group(item["group"]),
+        item=eval_item(item),
+        answer=answer["content"],
+        reasoning=answer["reasoning"] or None,
+    )
+
+
+def preference_row(
+    item: dict, pass_rate: float, chosen: dict, rejected: dict, effort: str
+) -> tuple[dict, tuple[RepairChain, RepairChain]]:
+    """A DPO row (the eval's first-round prompt, then each reply with its reasoning) and the chains of both sides."""
+    chosen_chain, rejected_chain = _chain(item, chosen), _chain(item, rejected)
+    *prompt, chosen_reply = chosen_chain.messages()
+    row = {
+        "id": f"pair/{item['id']}",
+        "item_id": item["id"],
+        "source": item["source"],
+        "group": chosen_chain.group,
+        "error_type": item["error_type"],
+        "base_pass_rate": round(pass_rate, 4),
+        "chosen_id": chosen["id"],
+        "chosen_tokens": chosen["completion_tokens"],
+        "rejected_id": rejected["id"],
+        "rejected_tokens": rejected["completion_tokens"],
+        "rejected_passed": rejected["passed"],
+        "reasoning_effort": effort,
+        "prompt": prompt,
+        "chosen": [chosen_reply],
+        "rejected": [rejected_chain.messages()[-1]],
+    }
+    return row, (chosen_chain, rejected_chain)
+
+
+def _band(pass_rate: float) -> str:
+    upper = next(b for b in PASS_RATE_BANDS if pass_rate <= b)
+    return f"<={upper}"
+
+
+def summarize(rows: list[dict], skipped: collections.Counter, dropped_heldout: int, settings: dict) -> dict:
+    def quantiles(key: str) -> dict:
+        values = sorted(row[key] for row in rows)
+        return {f"p{round(q * 100)}": quantile(values, q) for q in LENGTH_QUANTILES} if values else {}
+
+    return {
+        "settings": settings,
+        "pairs": len(rows),
+        "items_skipped": dict(sorted(skipped.items())),
+        "dropped_heldout_statements": dropped_heldout,
+        "by_base_pass_rate": dict(sorted(collections.Counter(_band(r["base_pass_rate"]) for r in rows).items())),
+        "by_error_type": dict(sorted(collections.Counter(f"{r['source']}/{r['error_type']}" for r in rows).items())),
+        "rejected_passed": sum(r["rejected_passed"] for r in rows),
+        "chosen_tokens": quantiles("chosen_tokens"),
+        "rejected_tokens": quantiles("rejected_tokens"),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--consolidated", type=Path, required=True, help="output directory of self_sampling consolidate")
+    parser.add_argument("--items", type=Path, nargs="+", required=True, help="items.jsonl of every sampling run")
+    parser.add_argument("--generations", type=Path, nargs="+", required=True, help="first-round and top-up answers")
+    parser.add_argument("--tokenizer", required=True, help="Mini's tokenizer, to validate the effort level")
+    parser.add_argument("--effort", required=True, help="reasoning-effort level every row trains at (e.g. low)")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--heldout-groups", type=Path, nargs="*", default=[])
+    parser.add_argument("--heldout-items", type=Path, nargs="*", default=[], help="eval sets whose theorems stay out")
+    parser.add_argument("--max-chosen-tokens", type=int, default=3000)
+    parser.add_argument("--min-rejected-tokens", type=int, default=4096)
+    parser.add_argument("--min-pass-rate", type=float, default=0.0, help="keep items passed at least this share")
+    args = parser.parse_args()
+
+    validate_efforts(AutoTokenizer.from_pretrained(args.tokenizer), {SELF_SOURCE: args.effort})
+    items = {}
+    for path in args.items:
+        items |= {row["id"]: row for row in read_jsonl(path) if row["id"] not in items}
+    generations = {g["id"]: g for path in args.generations for g in read_jsonl(path)}
+    counts = {r["item_id"]: r for r in read_jsonl(args.consolidated / "item_pass_counts.jsonl")}
+
+    candidates, skipped = [], collections.Counter()
+    for item_id, answers in sorted(graded_answers(args.consolidated, generations).items()):
+        pass_rate = counts[item_id]["passes"] / counts[item_id]["graded"]
+        if pass_rate < args.min_pass_rate:
+            skipped["pass rate under --min-pass-rate"] += 1
+            continue
+        pair = pick_pair(answers, args.max_chosen_tokens, args.min_rejected_tokens)
+        if pair is None:
+            skipped["no short reasoned pass or no long finished answer"] += 1
+            continue
+        candidates.append(preference_row(items[item_id], pass_rate, *pair, args.effort))
+    chains = [chain for _, sides in candidates for chain in sides]
+    reject_heldout_groups(chains, load_group_lists(args.heldout_groups))
+    # A pair goes when either side declares a held-out theorem.
+    kept, _ = drop_heldout_statements(chains, load_heldout_statements(args.heldout_items))
+    kept_ids = {chain.id for chain in kept}
+    rows = [row for row, sides in candidates if all(chain.id in kept_ids for chain in sides)]
+
+    settings = {
+        k: getattr(args, k) for k in ("effort", "max_chosen_tokens", "min_rejected_tokens", "min_pass_rate")
+    } | {
+        "consolidated": str(args.consolidated),
+        "heldout_groups": [str(p) for p in args.heldout_groups],
+        "heldout_items": [str(p) for p in args.heldout_items],
+    }
+    summary = summarize(rows, skipped, len(candidates) - len(rows), settings)
+    args.out.mkdir(parents=True, exist_ok=True)
+    write_jsonl(args.out / "pairs.jsonl", rows)
+    (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    main()
