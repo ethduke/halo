@@ -5,7 +5,8 @@ training:
   rows: 717                       # over 579 round-0 prompts; 943 verified second-round repairs, 224 over 8,192 tokens
                                   # left out and 2 whose stored attempt differs from the request sent
   rows_by_error_type: {tme: 207, thme: 198, mlme: 114, lme: 109, rename: 89}
-  row_shape: system, broken proof, the base model's failed answer without its reasoning, the compiler's feedback,
+  row_shape: >-
+    system, broken proof, the base model's failed answer without its reasoning, the compiler's feedback,
     then the trained turn: the base model's verified second answer with its reasoning, at effort low
   steps: 69                       # three passes, 16 packed rows of 8,192 tokens per step
   train_seconds: 2515.6
@@ -36,5 +37,20 @@ score_194:
     chains_within_8192_tokens: [78, 110, 116]
   against_untuned_within_3: {both_pass: 98, tuned_only: 9, untuned_only: 28}
   against_sft_self_r0_full_round_1: {both_pass: 51, this_only: 17, other_only: 20}   # 71 passes, the same seeds
-# The two sides differ in more than the adapter: the untuned answers came from the hosted provider with other seeds
-# and four times the token limit. More than half of the adapter's answers in rounds 2 and 3 end at the limit.
+# The hosted untuned run differs in more than the adapter: other seeds and four times the token limit. More than
+# half of the adapter's answers in rounds 2 and 3 end at the limit.
+  untuned_same_path:              # inkling2-mini-base-low: no adapter, the same Modal path, seeds, limit and rounds
+    within_1: {passed: 75, wilson95: [32.1, 45.7]}
+    within_2: {passed: 99, wilson95: [44.0, 58.0]}
+    within_3: {passed: 110, wilson95: [49.7, 63.5]}
+    requests_per_round: [194, 119, 95]
+    cut_at_max_tokens_per_round: [58, 62, 64]
+    completion_tokens_per_round: {mean: [2599, 3196, 3581], median: [2505.5, 4096, 4096]}
+    answers_with_reasoning_per_round: [194, 119, 95]
+    passed_by_error_type: {lme: 25/45, mlme: 11/19, thme: 34/65, tme: 40/65}
+    generate_seconds_per_round: [5762.9, 6478.0, 4957.4]
+  against_untuned_same_path:
+    within_1: {both_pass: 54, tuned_only: 14, untuned_only: 21}
+    within_3: {both_pass: 93, tuned_only: 14, untuned_only: 17}
+    # Round 1, paired by item: the adapter's answer is shorter on 65 items and longer on 84.
+    round_1_cut: {tuned_only: 24, untuned_only: 13}
