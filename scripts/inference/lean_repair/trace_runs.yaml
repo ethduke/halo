@@ -71,3 +71,8 @@ self_sampling:
   ungradable_checks: [reference_failed, memory_limit]   # the item's own reference failed, or the REPL hit its memory cap
   token_cap: 8192                        # prompt plus answer, the limit the summary counts passes under
   summary: consolidated/summary.json     # the counts the rows must reproduce
+  hard:                                  # later first-round answers to the prompts those runs rarely solved
+    tags: [pilot, rest]
+    checker: 1b5d3e5d
+    summary: summary.json                # in the hard-prompt directory
+    summary_with_first: consolidated-with-hard/summary.json   # in the sampling directory: both samplings together
