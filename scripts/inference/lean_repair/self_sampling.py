@@ -10,6 +10,8 @@ verdicts come from the strict checker; every file lives in run directories outsi
     python self_sampling.py check-input --run <dir> --tag k4       # then the strict check writes k4.verdicts.jsonl
     python self_sampling.py followups --run <dir>                  # writes fu.requests.jsonl; generate and check it
     python self_sampling.py consolidate --runs <dir> [<dir> ...] --followups <dir> --out <dir>
+    python self_sampling.py hard-prompts --runs <dir> [<dir> ...] --followups <dir> --run <new dir> --seed 20261206
+    python self_sampling.py hard-passes --run <new dir> --tags pilot rest    # after each tag is generated and checked
 """
 
 import argparse
@@ -33,6 +35,9 @@ PROMPT_CHAR_LIMIT = 8000  # proof, infoview state and error together, so a promp
 FIRST_ROUND_ANSWERS = 4
 TOPUP_ANSWERS = 4
 ROUND2_PER_PROMPT = 2  # failed attempts sent back with their Lean feedback, distinct proofs first
+HARD_NO_PASS_ANSWERS = 16  # more first-round answers for a prompt none of whose answers passed
+HARD_ONE_PASS_ANSWERS = 8  # and for a prompt with a single pass
+HARD_PILOT_ITEMS = 100
 # A verdict that cannot grade the answer: the item's own reference failed, or the REPL hit its memory cap.
 UNGRADABLE_CHECKS = {"reference_failed", "memory_limit"}
 ITEM_FIELDS = ("incorrect_proof", "correct_proof", "error", "line_at_error", "state_at_error", "error_type")
@@ -198,35 +203,45 @@ def followups(args: argparse.Namespace) -> None:
     print(json.dumps({"ungradable_items": len(ungradable), "topup": len(topup), "round2": len(round2)}))
 
 
-def consolidate(args: argparse.Namespace) -> None:
-    """Gather every graded answer of `--runs` (k4) and `--followups` (fu) into first-round passes, second-round
-    passes with the attempt and feedback they answered, GRPO groups (items whose first-round answers both passed and
-    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker."""
+def _load_round0(runs: list[Path], followups_run: Path) -> tuple[dict, dict, dict, dict, dict]:
+    """Items, generations and verdicts of `runs` (k4) and `followups_run` (fu) by id, and each item's graded
+    (answer id, outcome) pairs of the first and of the second round."""
     items, generations, verdicts = {}, {}, {}
-    for run in args.runs:
+    for run in runs:
         items |= {r["id"]: r for r in read_jsonl(run / "items.jsonl")}
         generations |= {g["id"]: g for g in read_jsonl(run / "k4.generations.jsonl")}
         verdicts |= {v["id"]: v for v in read_jsonl(run / "k4.verdicts.jsonl")}
-    generations |= {g["id"]: g for g in read_jsonl(args.followups / "fu.generations.jsonl")}
-    verdicts |= {v["id"]: v for v in read_jsonl(args.followups / "fu.verdicts.jsonl")}
+    generations |= {g["id"]: g for g in read_jsonl(followups_run / "fu.generations.jsonl")}
+    verdicts |= {v["id"]: v for v in read_jsonl(followups_run / "fu.verdicts.jsonl")}
     first, second = collections.defaultdict(list), collections.defaultdict(list)
     for answer_id, generation in generations.items():
         outcome = _graded(generation, verdicts.get(answer_id))
         if outcome is not None:
             (second if answer_id.endswith(".r2") else first)[_item_id(answer_id)].append((answer_id, outcome))
+    return items, generations, verdicts, first, second
+
+
+def _answer_row(item: dict, generation: dict) -> dict:
+    return {
+        "id": generation["id"],
+        "item_id": item["id"],
+        **{k: item[k] for k in ("source", "group", "error_type")},
+        "content": generation["content"],
+        "reasoning": generation["reasoning"],
+        "prompt_tokens": generation["prompt_tokens"],
+        "completion_tokens": generation["completion_tokens"],
+        "fits_token_cap": generation["prompt_tokens"] + generation["completion_tokens"] <= TOKEN_CAP,
+    }
+
+
+def consolidate(args: argparse.Namespace) -> None:
+    """Gather every graded answer of `--runs` (k4) and `--followups` (fu) into first-round passes, second-round
+    passes with the attempt and feedback they answered, GRPO groups (items whose first-round answers both passed and
+    failed, with 0/1 rewards) and a summary. Duplicate verdicts are already expanded by the checker."""
+    items, generations, verdicts, first, second = _load_round0(args.runs, args.followups)
 
     def answer_row(answer_id: str) -> dict:
-        item, generation = items[_item_id(answer_id)], generations[answer_id]
-        return {
-            "id": answer_id,
-            "item_id": item["id"],
-            **{k: item[k] for k in ("source", "group", "error_type")},
-            "content": generation["content"],
-            "reasoning": generation["reasoning"],
-            "prompt_tokens": generation["prompt_tokens"],
-            "completion_tokens": generation["completion_tokens"],
-            "fits_token_cap": generation["prompt_tokens"] + generation["completion_tokens"] <= TOKEN_CAP,
-        }
+        return _answer_row(items[_item_id(answer_id)], generations[answer_id])
 
     first_passes = [answer_row(a) for i in sorted(first) for a, ok in first[i] if ok]
     second_passes, false_feedback = [], 0
@@ -294,6 +309,95 @@ def consolidate(args: argparse.Namespace) -> None:
     print(json.dumps(summary, indent=1))
 
 
+def hard_prompts(args: argparse.Namespace) -> None:
+    """The round-0 items with no first-round pass or exactly one, as a new run: `items.jsonl` with each item's
+    `prior_answers` and `prior_passes`, and HARD_NO_PASS_ANSWERS or HARD_ONE_PASS_ANSWERS more first-round requests
+    per item, ids continuing after the top-up's. HARD_PILOT_ITEMS items drawn with `--seed` go to
+    `pilot.requests.jsonl`, the others to `rest.requests.jsonl`."""
+    items, _, _, first, _ = _load_round0(args.runs, args.followups)
+    passes = {i: sum(ok for _, ok in answers) for i, answers in first.items()}
+    hard = [
+        {**items[i], "prior_answers": len(first[i]), "prior_passes": passes[i]}
+        for i in sorted(first)
+        if passes[i] <= 1
+    ]
+    pilot = {item["id"] for item in random.Random(args.seed).sample(hard, min(HARD_PILOT_ITEMS, len(hard)))}
+    start = FIRST_ROUND_ANSWERS + TOPUP_ANSWERS
+    args.run.mkdir(parents=True, exist_ok=True)
+    _write_atomic(args.run / "items.jsonl", hard)
+    counts = {
+        "no_pass_items": sum(not i["prior_passes"] for i in hard),
+        "one_pass_items": sum(i["prior_passes"] for i in hard),
+    }
+    for tag, chosen in (("pilot", True), ("rest", False)):
+        rows = [
+            {"id": f"{item['id']}#{k}", "messages": _first_messages(item)}
+            for k in range(start, start + HARD_NO_PASS_ANSWERS)
+            for item in hard
+            if (item["id"] in pilot) == chosen
+            and k < start + (HARD_ONE_PASS_ANSWERS if item["prior_passes"] else HARD_NO_PASS_ANSWERS)
+        ]
+        _write_atomic(args.run / f"{tag}.requests.jsonl", rows)
+        counts[f"{tag}_requests"] = len(rows)
+    print(json.dumps(counts))
+
+
+def hard_passes(args: argparse.Namespace) -> None:
+    """Gather the graded answers of a hard-prompts run's `--tags` into `hard_passes.jsonl`, rows as in
+    `first_round_passes.jsonl`, and `summary.json`; a tag not yet checked is an error, not a silent gap."""
+    items = {r["id"]: r for r in read_jsonl(args.run / "items.jsonl")}
+    answers, passes, skipped = collections.defaultdict(list), [], collections.Counter()
+    for tag in args.tags:
+        verdicts = {v["id"]: v for v in read_jsonl(args.run / f"{tag}.verdicts.jsonl")}
+        for generation in read_jsonl(args.run / f"{tag}.generations.jsonl"):
+            outcome = _graded(generation, verdicts.get(generation["id"]))
+            if outcome is None:
+                skipped["refused" if "error" in generation else "ungradable"] += 1
+                continue
+            skipped["cut_off_at_max_tokens"] += generation.get("finish_reason") == "length"
+            item = items[_item_id(generation["id"])]
+            answers[item["id"]].append(outcome)
+            if outcome:
+                passes.append(_answer_row(item, generation))
+    passes.sort(key=lambda row: row["id"])
+    _write_atomic(args.run / "hard_passes.jsonl", passes)
+
+    def bucket(prior_passes: int) -> dict:
+        chosen = {i for i in answers if items[i]["prior_passes"] == prior_passes}
+        rows = [p for p in passes if p["item_id"] in chosen]
+        fitting = collections.Counter(p["item_id"] for p in rows if p["fits_token_cap"])
+        return {
+            "prompts_sampled": len(chosen),
+            "answers": sum(len(answers[i]) for i in chosen),
+            "passes": len(rows),
+            "passes_fit_token_cap": sum(fitting.values()),
+            "prompts_with_a_pass": len({p["item_id"] for p in rows}),
+            "prompts_with_a_fitting_pass": len(fitting),
+        }
+
+    def by_type(rows: list[dict]) -> dict:
+        return dict(sorted(collections.Counter(f"{r['source']}/{r['error_type']}" for r in rows).items()))
+
+    no_pass, one_pass = bucket(0), bucket(1)
+    solved = {p["item_id"] for p in passes if not items[p["item_id"]]["prior_passes"]}
+    summary = {
+        "tags": args.tags,
+        "prompts_sampled": len(answers),
+        "answers": sum(len(a) for a in answers.values()),
+        "passes": len(passes),
+        "passes_fit_token_cap": sum(p["fits_token_cap"] for p in passes),
+        "prompts_newly_solved": no_pass["prompts_with_a_pass"],
+        "no_prior_pass": no_pass,
+        "one_prior_pass": one_pass,
+        "not_graded": dict(skipped),
+        "passes_by_error_type": by_type(passes),
+        "prompts_newly_solved_by_error_type": by_type([items[i] for i in solved]),
+        "prompts_sampled_by_error_type": by_type([items[i] for i in answers]),
+    }
+    (args.run / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary, indent=1))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -324,6 +428,16 @@ def main() -> None:
     sub.add_argument("--runs", type=Path, nargs="+", required=True)
     sub.add_argument("--followups", type=Path, required=True)
     sub.add_argument("--out", type=Path, required=True)
+    sub = commands.add_parser("hard-prompts")
+    sub.set_defaults(handler=hard_prompts)
+    sub.add_argument("--runs", type=Path, nargs="+", required=True)
+    sub.add_argument("--followups", type=Path, required=True)
+    sub.add_argument("--run", type=Path, required=True)
+    sub.add_argument("--seed", type=int, required=True)
+    sub = commands.add_parser("hard-passes")
+    sub.set_defaults(handler=hard_passes)
+    sub.add_argument("--run", type=Path, required=True)
+    sub.add_argument("--tags", nargs="+", required=True)
     args = parser.parse_args()
     args.handler(args)
 
