@@ -58,3 +58,16 @@ runs:
     adapter: checkpoint-69 of sft_self_r2.yaml (LoRA, 717 of the base model's own verified second-round repairs)
     checker: 1b5d3e5d
     strict_passed_within: [68, 92, 107]     # sft_self_r2_results.yaml
+# The round-0 self-sampling of the base model on training prompts (sampling_traces.py), under one directory: the run
+# directories with the first four answers (k4) and the follow-up requests (fu), and the files that graded them.
+self_sampling:
+  entry: inkling2-mini-hf-low
+  runs: [pilot, main]
+  first_round_checker: dd12dcb7
+  followup_checker: 1b5d3e5d
+  followup_verdicts: followups/fu.verdicts.jsonl
+  regrade_checker: 1b5d3e5d              # graded again the first-round answers that failed statement_changed
+  regrade_file: recheck/sc.verdicts.jsonl
+  ungradable_checks: [reference_failed, memory_limit]   # the item's own reference failed, or the REPL hit its memory cap
+  token_cap: 8192                        # prompt plus answer, the limit the summary counts passes under
+  summary: consolidated/summary.json     # the counts the rows must reproduce
