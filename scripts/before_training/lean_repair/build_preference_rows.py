@@ -2,14 +2,15 @@
 
 Per round-0 item, one pair: `chosen` is the item's shortest strict first-round pass that carries reasoning and spends at
 most `--max-chosen-tokens` completion tokens; `rejected` is the item's longest finished first-round answer (passed or
-failed) over `--min-rejected-tokens`. Rejected answers are finished, never cut at the sampling cap: Halo drops a pair
+failed) over `--min-rejected-tokens`. An item with no such pass of its own takes Inkling-2-Small's strict pass that fits
+(`--teacher-generations`, `--teacher-verdicts`) as `chosen`, against Mini's own long answer. Rejected answers are finished, never cut at the sampling cap: Halo drops a pair
 whose reply holds only reasoning, and DPO's `max_length` cuts the long side to its opening tokens anyway. Every input
 is read-only; the rows and a summary go to `--out`.
 
     python -m scripts.before_training.lean_repair.build_preference_rows --consolidated <dir> \
         --items <items.jsonl>... --generations <generations.jsonl>... --tokenizer <dir or Hub id> --effort low \
         --out <dir> [--heldout-groups <file>...] [--heldout-items <eval.jsonl.gz>...] [--max-chosen-tokens 3000] [--min-rejected-tokens 4096] \
-        [--min-pass-rate 0.0]
+        [--min-pass-rate 0.0] [--teacher-generations <file>... --teacher-verdicts <file>...]
 """
 
 import argparse
@@ -36,11 +37,36 @@ from scripts.before_training.lean_repair.build_sft_rows import (
 from scripts.inference.lean_repair.repair_rounds import is_malformed, read_jsonl, write_jsonl
 
 PASS_RATE_BANDS = (0.25, 0.5, 0.75, 1.0)
+TEACHER_SOURCE = "small-r0"
+
+
+def teacher_passes(generations: list[dict], verdicts: list[dict], max_tokens: int) -> dict[str, dict]:
+    """Per round-0 item, Small's finished strict pass that carries reasoning and spends at most `max_tokens`."""
+    passed = {v["id"] for v in verdicts if v["strict_pass"] and not v.get("cut_off")}
+    fits = {}
+    for generation in generations:
+        reasoning = SPECIAL_TOKEN.sub("", generation.get("reasoning") or "").strip()
+        if (
+            generation["id"] in passed
+            and generation["finish_reason"] == "stop"
+            and reasoning
+            and int(generation["completion_tokens"]) <= max_tokens
+        ):
+            fits[generation["id"].partition("#")[0]] = {
+                "id": generation["id"],
+                "source": TEACHER_SOURCE,
+                "passed": True,
+                "completion_tokens": int(generation["completion_tokens"]),
+                "content": SPECIAL_TOKEN.sub("", generation["content"] or "").strip(),
+                "reasoning": reasoning,
+            }
+    return fits
 
 
 def _answer(generation: dict, answer_id: str, passed: bool) -> dict:
     return {
         "id": answer_id,
+        "source": SELF_SOURCE,
         "passed": passed,
         "completion_tokens": generation["completion_tokens"],
         "content": SPECIAL_TOKEN.sub("", generation["content"] or "").strip(),
@@ -69,9 +95,14 @@ def graded_answers(consolidated: Path, generations: dict[str, dict]) -> dict[str
     return {item_id: list(by_id.values()) for item_id, by_id in answers.items()}
 
 
-def pick_pair(answers: list[dict], max_chosen: int, min_rejected: int) -> tuple[dict, dict] | None:
-    """The shortest reasoned pass within `max_chosen` tokens and the longest answer over `min_rejected`, or None."""
+def pick_pair(
+    answers: list[dict], max_chosen: int, min_rejected: int, teacher: dict | None = None
+) -> tuple[dict, dict] | None:
+    """The shortest reasoned pass within `max_chosen` tokens (the teacher's pass when the item has none) and the
+    longest answer over `min_rejected`, or None."""
     chosen = [a for a in answers if a["passed"] and a["reasoning"] and a["completion_tokens"] <= max_chosen]
+    if not chosen and teacher:
+        chosen = [teacher]
     rejected = [a for a in answers if a["completion_tokens"] > min_rejected]
     if not chosen or not rejected:
         return None
@@ -83,8 +114,8 @@ def pick_pair(answers: list[dict], max_chosen: int, min_rejected: int) -> tuple[
 
 def _chain(item: dict, answer: dict) -> RepairChain:
     return RepairChain(
-        id=f"{SELF_SOURCE}/{answer['id']}",
-        source=SELF_SOURCE,
+        id=f"{answer['source']}/{answer['id']}",
+        source=answer["source"],
         slice=item["error_type"],
         group=eval_group(item["group"]),
         item=eval_item(item),
@@ -107,6 +138,7 @@ def preference_row(
         "error_type": item["error_type"],
         "base_pass_rate": round(pass_rate, 4),
         "chosen_id": chosen["id"],
+        "chosen_source": chosen["source"],
         "chosen_tokens": chosen["completion_tokens"],
         "rejected_id": rejected["id"],
         "rejected_tokens": rejected["completion_tokens"],
@@ -137,6 +169,7 @@ def summarize(rows: list[dict], skipped: collections.Counter, dropped_heldout: i
         "by_base_pass_rate": dict(sorted(collections.Counter(_band(r["base_pass_rate"]) for r in rows).items())),
         "by_error_type": dict(sorted(collections.Counter(f"{r['source']}/{r['error_type']}" for r in rows).items())),
         "rejected_passed": sum(r["rejected_passed"] for r in rows),
+        "chosen_by_source": dict(sorted(collections.Counter(r["chosen_source"] for r in rows).items())),
         "chosen_tokens": quantiles("chosen_tokens"),
         "rejected_tokens": quantiles("rejected_tokens"),
     }
@@ -154,6 +187,8 @@ def main() -> None:
     parser.add_argument("--heldout-items", type=Path, nargs="*", default=[], help="eval sets whose theorems stay out")
     parser.add_argument("--max-chosen-tokens", type=int, default=3000)
     parser.add_argument("--min-rejected-tokens", type=int, default=4096)
+    parser.add_argument("--teacher-generations", type=Path, nargs="*", default=[], help="Small's answers")
+    parser.add_argument("--teacher-verdicts", type=Path, nargs="*", default=[], help="their checker verdicts")
     parser.add_argument("--min-pass-rate", type=float, default=0.0, help="keep items passed at least this share")
     args = parser.parse_args()
 
@@ -163,6 +198,11 @@ def main() -> None:
         items |= {row["id"]: row for row in read_jsonl(path) if row["id"] not in items}
     generations = {g["id"]: g for path in args.generations for g in read_jsonl(path)}
     counts = {r["item_id"]: r for r in read_jsonl(args.consolidated / "item_pass_counts.jsonl")}
+    teacher = teacher_passes(
+        [g for path in args.teacher_generations for g in read_jsonl(path)],
+        [v for path in args.teacher_verdicts for v in read_jsonl(path)],
+        args.max_chosen_tokens,
+    )
 
     candidates, skipped = [], collections.Counter()
     for item_id, answers in sorted(graded_answers(args.consolidated, generations).items()):
@@ -170,7 +210,7 @@ def main() -> None:
         if pass_rate < args.min_pass_rate:
             skipped["pass rate under --min-pass-rate"] += 1
             continue
-        pair = pick_pair(answers, args.max_chosen_tokens, args.min_rejected_tokens)
+        pair = pick_pair(answers, args.max_chosen_tokens, args.min_rejected_tokens, teacher.get(item_id))
         if pair is None:
             skipped["no short reasoned pass or no long finished answer"] += 1
             continue
@@ -188,6 +228,7 @@ def main() -> None:
         "consolidated": str(args.consolidated),
         "heldout_groups": [str(p) for p in args.heldout_groups],
         "heldout_items": [str(p) for p in args.heldout_items],
+        "teacher_generations": [str(p) for p in args.teacher_generations],
     }
     summary = summarize(rows, skipped, len(candidates) - len(rows), settings)
     args.out.mkdir(parents=True, exist_ok=True)

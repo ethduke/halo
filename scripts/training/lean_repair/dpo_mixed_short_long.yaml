@@ -1,0 +1,35 @@
+# dpo_short_long.yaml unchanged but for its data: the same 389 pairs plus 204 whose chosen side is Inkling-2-Small's
+# strict pass of 3,000 tokens or less where Mini has none (build_preference_rows.py --teacher-*), 593 pairs, about
+# 74 steps of 8, on one Hugging Face Jobs H200 through hf_job.sh, which sets JOB_INPUT.
+script: scripts/training/preference/dpo.py
+overrides:
+  # --- Model (as the one-GPU SFT recipe for Mini) ---
+  model_name_or_path: thinkingmachines/Inkling-2-Mini
+  pad_token: "<|endoftext|>"
+  moe_balancing: none
+  use_peft: true
+  lora_dropout: 0.0
+  lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+  # --- Data ---
+  dataset:
+    - ${JOB_INPUT}/pairs.jsonl
+  reasoning_effort_field: reasoning_effort
+  dataset_num_proc: 8
+  max_length: 7168
+  # --- DPO ---
+  loss_type: [sigmoid]
+  beta: 0.1
+  learning_rate: 5.0e-05
+  lr_scheduler_type: cosine
+  warmup_steps: 5
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: true
+  bf16: true
+  num_train_epochs: 1.0
+  logging_steps: 1
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true

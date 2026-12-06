@@ -18,7 +18,7 @@ from pathlib import Path
 
 from transformers import AutoTokenizer
 
-from scripts.before_training.lean_repair.build_preference_rows import graded_answers
+from scripts.before_training.lean_repair.build_preference_rows import TEACHER_SOURCE, graded_answers, teacher_passes
 from scripts.before_training.lean_repair.build_sft_rows import (
     LENGTH_QUANTILES,
     SELF_SOURCE,
@@ -37,30 +37,6 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     validate_efforts,
 )
 from scripts.inference.lean_repair.repair_rounds import read_jsonl, write_jsonl
-
-TEACHER_SOURCE = "small-r0"
-
-
-def teacher_passes(generations: list[dict], verdicts: list[dict], max_tokens: int) -> dict[str, dict]:
-    """Per round-0 item, Small's finished strict pass that carries reasoning and spends at most `max_tokens`."""
-    passed = {v["id"] for v in verdicts if v["strict_pass"] and not v.get("cut_off")}
-    fits = {}
-    for generation in generations:
-        reasoning = SPECIAL_TOKEN.sub("", generation.get("reasoning") or "").strip()
-        if (
-            generation["id"] in passed
-            and generation["finish_reason"] == "stop"
-            and reasoning
-            and int(generation["completion_tokens"]) <= max_tokens
-        ):
-            fits[generation["id"].partition("#")[0]] = {
-                "id": generation["id"],
-                "completion_tokens": int(generation["completion_tokens"]),
-                "content": SPECIAL_TOKEN.sub("", generation["content"] or "").strip(),
-                "reasoning": reasoning,
-            }
-    return fits
-
 
 def pick_reply(
     mini: list[dict], pass_rate: float, teacher: dict | None, max_tokens: int, weak_pass_rate: float

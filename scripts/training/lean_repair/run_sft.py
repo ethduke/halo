@@ -1,5 +1,6 @@
-"""Runs one of Halo's shipped SFT recipes on one GPU with the keys of a settings file laid over it, from the root of
-the Halo checkout inside the Halo image, and writes the wall time and the peak GPU memory to result.json beside the
+"""Runs one of Halo's training scripts on one GPU (SFT unless the settings file names `script`) on a shipped recipe with
+the keys of a settings file laid over it, or on its keys alone when it names no recipe, from the root of the Halo
+checkout inside the Halo image, and writes the wall time and the peak GPU memory to result.json beside the
 checkpoint. Environment variables in the settings file are expanded, so a dataset path can name a job's input directory.
 
     python run_sft.py --settings sft_smoke.yaml --output <run directory>
@@ -15,17 +16,19 @@ from pathlib import Path
 
 import yaml
 
+SFT_SCRIPT = "scripts/training/sft.py"
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--settings", type=Path, required=True, help="YAML with `recipe` and `overrides`")
+    parser.add_argument("--settings", type=Path, required=True, help="YAML with `overrides`, optional `recipe`, `script`")
     parser.add_argument("--output", type=Path, required=True, help="directory for the config, checkpoint and result")
     args = parser.parse_args()
 
     chosen = yaml.safe_load(os.path.expandvars(args.settings.read_text()))
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    config = yaml.safe_load(Path(chosen["recipe"]).read_text())
+    config = yaml.safe_load(Path(chosen["recipe"]).read_text()) if chosen.get("recipe") else {}
     config.update(chosen["overrides"], output_dir=str(out / "checkpoints"), report_to="none")
     (out / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
 
@@ -36,7 +39,7 @@ def main() -> int:
         )
         try:
             returncode = subprocess.run(
-                [sys.executable, "scripts/training/sft.py", str(out / "config.yaml")], check=False
+                [sys.executable, chosen.get("script", SFT_SCRIPT), str(out / "config.yaml")], check=False
             ).returncode
         finally:
             sampler.terminate()
