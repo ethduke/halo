@@ -34,6 +34,7 @@ API_KEY_VARIABLE = "INFERENCE_API_KEY"  # the key a hosted API's Modal secret ho
 API_ATTEMPTS = 5
 API_PASSES = 6
 ANSWER_MARKER = "<|content_text|>"  # Inkling 2 opens its answer with it, after the thinking message
+THINKING_END = "<|end_message|><|message_model|>"  # closes the thinking message and opens the next one
 _SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
 
 app = modal.App("halo-lean-repair-base-rate")
@@ -198,6 +199,21 @@ def generate_vllm_inkling2(requests: list[dict], config: dict) -> dict:
     return _serve_and_complete(requests, config)
 
 
+def _prefilled_prompts(tokenizer, batch: list[dict], template_args: dict) -> list[str]:
+    """Each request's prompt followed by the first `thinking_tokens` tokens of its `thinking`, closed there, and
+    the answer marker, so the model writes the answer next."""
+    prompts = tokenizer.apply_chat_template(
+        [r["messages"] for r in batch], add_generation_prompt=True, tokenize=False, **template_args
+    )
+    return [
+        prompt
+        + tokenizer.decode(tokenizer(r["thinking"], add_special_tokens=False)["input_ids"][: r["thinking_tokens"]])
+        + THINKING_END
+        + ANSWER_MARKER
+        for prompt, r in zip(prompts, batch, strict=True)
+    ]
+
+
 @app.function(image=halo_image, gpu="B200", volumes={VOLUME_ROOT: volume}, timeout=3 * 3600, retries=0)
 def generate_transformers(requests: list[dict], config: dict) -> dict:
     """Answer requests with `model.generate` in the Halo image, for a model no engine serves: left-padded batches,
@@ -205,7 +221,8 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
     `config["chat_template_args"]` reaches the chat template (Inkling 2's `reasoning_effort`).
     `config["adapter"]`, a saved PEFT adapter directory on the volume, is loaded onto the model, and the load raises
     unless every saved tensor lands. `content` is the text after the last answer marker and `reasoning` everything
-    before it."""
+    before it. A request that carries `thinking` and `thinking_tokens` has that much of the thinking prefilled and
+    closed, and its whole completion is the answer."""
     started = time.monotonic()
     tokenizer = transformers.AutoTokenizer.from_pretrained(config["model"])
     model = load_frozen_auxiliary_model(
@@ -226,14 +243,24 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
         if time.monotonic() - ready > config["generate_budget_seconds"]:
             break
         batch = requests[first : first + config["batch_size"]]
-        inputs = tokenizer.apply_chat_template(
-            [r["messages"] for r in batch],
-            add_generation_prompt=True,
-            **config.get("chat_template_args", {}),
-            padding=True,
-            return_dict=True,
-            return_tensors="pt",
-        ).to("cuda")
+        template_args = config.get("chat_template_args", {})
+        prefilled = "thinking" in batch[0]
+        if prefilled:
+            inputs = tokenizer(
+                _prefilled_prompts(tokenizer, batch, template_args),
+                add_special_tokens=False,
+                padding=True,
+                return_tensors="pt",
+            ).to("cuda")
+        else:
+            inputs = tokenizer.apply_chat_template(
+                [r["messages"] for r in batch],
+                add_generation_prompt=True,
+                **template_args,
+                padding=True,
+                return_dict=True,
+                return_tensors="pt",
+            ).to("cuda")
         torch.manual_seed(config["seed"] + first)
         with torch.no_grad():
             output = model.generate(
@@ -248,7 +275,7 @@ def generate_transformers(requests: list[dict], config: dict) -> dict:
         ):
             new_tokens = row[row != tokenizer.pad_token_id]
             text = tokenizer.decode(new_tokens, skip_special_tokens=False)
-            thinking, marker, answer = text.rpartition(ANSWER_MARKER)
+            thinking, marker, answer = ("", ANSWER_MARKER, text) if prefilled else text.rpartition(ANSWER_MARKER)
             rows.append(
                 {
                     "id": request["id"],
