@@ -1,0 +1,37 @@
+# Inkling-2-Small answering Inkling-2-Mini's second round: on each round-0 training prompt with a failed first-round
+# answer, Mini's first failed answer (finished and rejected by Lean where one exists) and the eval's feedback on it,
+# two answers each at effort low. Graded by the strict checker 1b5d3e5d under profile v4.33.1.
+date: 2026-12-06
+route: hosted router, thinkingmachines/Inkling-2-Small:primeintellect, 16,384-token limit, temperature 0.6, top_p 0.95
+seed_offset: 900000
+prompts:
+  count: 1354
+  left_out: {all_first_round_answers_passed: 624, no_replayable_failed_answer: 19}
+  attempt_kinds: {does_not_compile: 1331, malformed_output: 22, sorry_or_axiom: 1}
+  mini_passed_none_of_its_graded_answers: 342
+  heldout_or_eval_overlap: 0
+answers: 2708
+answers_cut_off_at_max_tokens: 42
+strict_pass: 1614
+prompts_with_a_pass: 944
+strict_pass_within_3000_tokens: 1382
+prompts_with_a_pass_within_3000_tokens: 822
+where_mini_passed_none: {prompts: 342, with_a_pass: 146, with_a_pass_within_3000_tokens: 117}
+prompts_with_a_pass_by_mini_first_round_pass_rate:
+  "0": 146 of 342
+  "(0, 0.25]": 225 of 338
+  "(0.25, 0.5]": 240 of 300
+  "(0.5, 0.75]": 237 of 267
+  "(0.75, 1)": 96 of 107
+same_attempt_as_mini_round2: {mini_passed: 579 of 1306, small_passed_where_mini_failed: 383 of 727}
+tokens: {prompt: 6444005, completion: 6180469}
+spend_usd: {hf_router: 4.057, modal_checks: 3.361, modal_generation_containers: 0.005}
+rows_v9:
+  rows: 832
+  rows_within_3000_completion_tokens: 794
+  rows_where_mini_passed_none: 117
+  prompts_whose_every_pass_exceeds_8192_row_tokens: 112
+  completion_tokens: {median: 1045.5, p90: 2555}
+  reasoning_tokens_median: 319
+  row_tokens: {p50: 2723, p90: 6368, max: 8181}
+  trained_tokens_total: 1090698

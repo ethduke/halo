@@ -13,6 +13,8 @@ verdicts come from the strict checker; every file lives in run directories outsi
     python self_sampling.py select --consolidated <dir> --out <dir> [--max-pass-rate 0.75 --max-completion-tokens 3000]
     python self_sampling.py hard-prompts --runs <dir> [<dir> ...] --followups <dir> --run <new dir> --seed 20261206
     python self_sampling.py hard-passes --run <new dir> --tags pilot rest    # after each tag is generated and checked
+    python self_sampling.py repair-requests --runs <dir> [<dir> ...] --followups <dir> [--extra <dir>:<tag> ...] \
+        --eval-items <items.all.jsonl> --heldout-groups <file>... --run <new dir> --tag sr --answers 2
 """
 
 import argparse
@@ -25,6 +27,7 @@ from pathlib import Path
 from repair_rounds import (
     LEAN_FENCE,
     SYSTEM_PROMPT,
+    failure_type,
     feedback_message,
     first_user_message,
     is_malformed,
@@ -42,6 +45,10 @@ HARD_PILOT_ITEMS = 100
 # A verdict that cannot grade the answer: the item's own reference failed, or the REPL hit its memory cap.
 UNGRADABLE_CHECKS = {"reference_failed", "memory_limit"}
 ITEM_FIELDS = ("incorrect_proof", "correct_proof", "error", "line_at_error", "state_at_error", "error_type")
+# A failed attempt a repair request replays, best first: a finished answer Lean rejected, one the checker rejected for
+# `sorry` or axioms, then a reply with no complete Lean block. An attempt the checker refused for a changed statement
+# is never replayed: that verdict differs between checker versions.
+ATTEMPT_PREFERENCE = ("does_not_compile", "sorry_or_axiom", "malformed_output")
 
 
 def _write_atomic(path: Path, rows: list[dict]) -> None:
@@ -481,6 +488,100 @@ def select(args: argparse.Namespace) -> None:
     print(json.dumps(summary, indent=1))
 
 
+def _held_out_group(group: str) -> str:
+    """A round-0 group in the held-out lists' form: a mutant's eval group bare, an APRIL theorem by 16 hash chars."""
+    source, _, name = group.partition(":")
+    return name if source == "mutant" else f"{source}:{name[:16]}"
+
+
+def repair_requests(args: argparse.Namespace) -> None:
+    """Second-round requests for a stronger model: on every graded round-0 item with a failed first-round answer, the
+    item's first failed answer of the most useful kind (ATTEMPT_PREFERENCE) with the Lean feedback the eval sends,
+    `--answers` times (ids `<item>#s<k>`, k-major). Writes `items.jsonl` (each item with its `attempt_*` fields and
+    Mini's first-round `item_passes` / `item_graded`) and `<tag>.requests.jsonl`, the items Mini solves least often
+    first, at most `--max-prompts`. Raises when an item's group is held out or its broken proof is an eval item's."""
+    items, generations, verdicts, first, second = _load_round0(
+        args.runs, args.followups, tuple(_run_and_tag(spec) for spec in args.extra)
+    )
+    eval_items = read_jsonl(args.eval_items)
+    eval_hashes = {r["src_hash"] for r in eval_items}
+    eval_proofs = {re.sub(r"\s+", " ", r["incorrect_proof"]).strip() for r in eval_items}
+    heldout = {line.strip() for path in args.heldout_groups for line in path.read_text().splitlines() if line.strip()}
+    reference_failed = {
+        _item_id(v["id"]) for v in verdicts.values() if any(f["check"] == "reference_failed" for f in v["failures"])
+    }
+    picked, left_out = [], collections.Counter()
+    for item_id in sorted(first):
+        item = items[item_id]
+        group = _held_out_group(item["group"])
+        if group in heldout or (item["source"] == "april" and item["group"].partition(":")[2] in eval_hashes):
+            raise ValueError(f"round-0 item {item_id} belongs to held-out group {group}")
+        if re.sub(r"\s+", " ", item["incorrect_proof"]).strip() in eval_proofs:
+            raise ValueError(f"round-0 item {item_id} repeats an eval item's broken proof")
+        if item_id in reference_failed:
+            left_out["reference failed"] += 1
+            continue
+        ranked = []
+        for answer_id, ok in first[item_id]:
+            generation, verdict = generations[answer_id], verdicts.get(answer_id)
+            kind = failure_type(generation, verdict)
+            # A cut-off reply that still holds a Lean block would be replayed as a finished one.
+            if (
+                ok
+                or kind not in ATTEMPT_PREFERENCE
+                or (kind == "malformed_output" and _proof_key(generation["content"]))
+            ):
+                continue
+            ranked.append((ATTEMPT_PREFERENCE.index(kind), answer_id, kind))
+        if not ranked:
+            left_out[
+                "no replayable failed answer" if any(not ok for _, ok in first[item_id]) else "no failed answer"
+            ] += 1
+            continue
+        _, answer_id, kind = min(ranked)
+        generation, verdict = generations[answer_id], verdicts.get(answer_id)
+        repaired = dict(second.get(item_id, ())).get(f"{answer_id}.r2")
+        picked.append(
+            {
+                **{k: item[k] for k in ("id", "source", "group", *ITEM_FIELDS)},
+                "item_passes": sum(ok for _, ok in first[item_id]),
+                "item_graded": len(first[item_id]),
+                "attempt_id": answer_id,
+                "attempt_kind": kind,
+                "attempt_content": generation.get("content") or "",
+                "attempt_finish_reason": generation.get("finish_reason"),
+                "attempt_verdict": verdict,
+                "mini_round2_passed": repaired,
+                "messages": _first_messages(item)
+                + [
+                    {"role": "assistant", "content": generation.get("content") or ""},
+                    {"role": "user", "content": feedback_message(generation, verdict)},
+                ],
+            }
+        )
+    picked.sort(key=lambda r: (r["item_passes"] / r["item_graded"], r["id"]))
+    if args.max_prompts:
+        left_out["over --max-prompts"] = max(0, len(picked) - args.max_prompts)
+        picked = picked[: args.max_prompts]
+    rows = [{"id": f"{r['id']}#s{k}", "messages": r["messages"]} for k in range(args.answers) for r in picked]
+    args.run.mkdir(parents=True, exist_ok=True)
+    _write_atomic(args.run / "items.jsonl", [{k: v for k, v in r.items() if k != "messages"} for r in picked])
+    _write_atomic(args.run / f"{args.tag}.requests.jsonl", rows)
+    print(
+        json.dumps(
+            {
+                "prompts": len(picked),
+                "requests": len(rows),
+                "attempt_kinds": collections.Counter(r["attempt_kind"] for r in picked),
+                "mini_never_passed": sum(not r["item_passes"] for r in picked),
+                "left_out": left_out,
+                "prompt_chars": sum(len(m["content"]) for r in picked for m in r["messages"]),
+            },
+            indent=1,
+        )
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -529,6 +630,17 @@ def main() -> None:
     sub.set_defaults(handler=hard_passes)
     sub.add_argument("--run", type=Path, required=True)
     sub.add_argument("--tags", nargs="+", required=True)
+    sub = commands.add_parser("repair-requests")
+    sub.set_defaults(handler=repair_requests)
+    sub.add_argument("--runs", type=Path, nargs="+", required=True)
+    sub.add_argument("--followups", type=Path, required=True)
+    sub.add_argument("--extra", nargs="*", default=[], help="<dir>:<tag> of later first-round sampling runs")
+    sub.add_argument("--eval-items", type=Path, required=True, help="eval items whose theorems and proofs stay out")
+    sub.add_argument("--heldout-groups", type=Path, nargs="+", required=True, help="group lists no item may use")
+    sub.add_argument("--run", type=Path, required=True)
+    sub.add_argument("--tag", required=True)
+    sub.add_argument("--answers", type=int, default=2)
+    sub.add_argument("--max-prompts", type=int, default=0, help="keep the items Mini solves least often, 0 for all")
     args = parser.parse_args()
     args.handler(args)
 
