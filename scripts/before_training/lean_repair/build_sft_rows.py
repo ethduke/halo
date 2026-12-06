@@ -40,6 +40,7 @@ from transformers import AutoTokenizer
 
 from scripts.inference.lean_repair.repair_rounds import (
     INSTRUCTION,
+    LEAN_FENCE,
     SYSTEM_PROMPT,
     feedback_message,
     first_user_message,
@@ -51,7 +52,10 @@ from scripts.inference.lean_repair.repair_rounds import (
 MUTANT_SOURCE = "oma-mutant"
 APRIL_SOURCE = "april"
 SELF_SOURCE = "self-r0"
+SELF_REPAIR_SOURCE = "self-r2"
 SINGLE_SHOT_SLICE = "single-shot"
+# Fields of a checked self-sample pass carried onto its row's labels.
+SELF_LABELS = ("completion_tokens", "item_passes", "item_graded")
 REPAIR_NOTE = "This fixes the failing step and keeps the rest of the proof."
 REWRITE_NOTE = "The broken proof's approach does not go through on Lean 4.33.1, so this is a different proof."
 PORT_NOTE = "This updates the proof to the names and behaviour of Lean 4.33.1 and its Mathlib."
@@ -80,10 +84,12 @@ MAX_LENGTH_STEP = 1024
 
 @dataclass(frozen=True)
 class Attempt:
-    """A failed reply and the checker verdict the eval's feedback reads it through."""
+    """A failed reply and the checker verdict the eval's feedback reads it through, or the feedback text a recorded
+    request actually showed."""
 
     content: str
     verdict: dict
+    feedback: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,7 @@ class RepairChain:
     attempts: tuple[Attempt, ...] = field(default=())
     reasoning: str | None = None
     repo: str | None = None
+    labels: dict | None = None
 
     def messages(self) -> list[dict]:
         messages = [
@@ -107,9 +114,10 @@ class RepairChain:
         ]
         for attempt in self.attempts:
             generation = {"content": attempt.content, "finish_reason": "stop"}
+            feedback = feedback_message(generation, attempt.verdict) if attempt.feedback is None else attempt.feedback
             messages += [
                 {"role": "assistant", "content": attempt.content},
-                {"role": "user", "content": feedback_message(generation, attempt.verdict)},
+                {"role": "user", "content": feedback},
             ]
         # Only the trained turn carries reasoning: the eval resends earlier replies without theirs.
         reasoning = {"reasoning_content": self.reasoning} if self.reasoning else {}
@@ -123,6 +131,7 @@ class RepairChain:
             "group": self.group,
             "rounds": len(self.attempts) + 1,
             "messages": self.messages(),
+            **({"labels": dict(self.labels)} if self.labels else {}),
         }
 
 
@@ -327,7 +336,9 @@ def eval_group(group: str) -> str:
 
 def self_pass_chains(items: list[dict], passes: list[dict]) -> tuple[list[RepairChain], dict]:
     """Mini's own checked passes (`id` `<item id>#<sample>`, `content`, `reasoning`) that carry reasoning, in sample
-    order, and how many were left out without it. Raises when none carries reasoning."""
+    order, and how many were left out without it. Raises when none carries reasoning. A second-round pass (it holds
+    the `attempt1` and `feedback` its request showed) replays that attempt and feedback under `SELF_REPAIR_SOURCE`.
+    A pass's `completion_tokens` and its item's `item_passes` / `item_graded`, where present, become row labels."""
     by_item = {item["id"]: item for item in items}
     chains, left_out = [], collections.Counter()
     for generation in sorted(passes, key=lambda generation: generation["id"]):
@@ -336,15 +347,20 @@ def self_pass_chains(items: list[dict], passes: list[dict]) -> tuple[list[Repair
         if not reasoning:
             left_out["passed without reasoning"] += 1
             continue
+        repair = "attempt1" in generation
+        source = SELF_REPAIR_SOURCE if repair else SELF_SOURCE
+        labels = {key: generation[key] for key in SELF_LABELS if key in generation}
         chains.append(
             RepairChain(
-                id=f"{SELF_SOURCE}/{generation['id']}",
-                source=SELF_SOURCE,
+                id=f"{source}/{generation['id']}",
+                source=source,
                 slice=item["error_type"],
                 group=eval_group(item["group"]),
                 item=eval_item(item),
                 answer=SPECIAL_TOKEN.sub("", generation["content"]).strip(),
+                attempts=(Attempt(generation["attempt1"], {}, generation["feedback"]),) if repair else (),
                 reasoning=reasoning,
+                labels=labels or None,
             )
         )
     if passes and not chains:
@@ -375,12 +391,12 @@ def self_sample_chains(
 
 
 def limit_per_prompt(rows: list[dict], per_prompt: int) -> tuple[list[dict], int]:
-    """At most `per_prompt` self-sample rows per round-0 item, its earliest samples first, and how many were left out;
-    every other row stays. Run after the length drop, so a prompt's long pass gives way to one that fits."""
+    """At most `per_prompt` self-sample rows per round-0 item and round, its earliest samples first, and how many were
+    left out; every other row stays. Run after the length drop, so a prompt's long pass gives way to one that fits."""
     kept, taken, over = [], collections.Counter(), 0
     for row in rows:
-        if row["source"] == SELF_SOURCE:
-            prompt = row["id"].rpartition("#")[0]
+        if row["source"] in (SELF_SOURCE, SELF_REPAIR_SOURCE):
+            prompt = (row["source"], row["id"].rpartition("#")[0])
             if taken[prompt] >= per_prompt:
                 over += 1
                 continue
@@ -546,6 +562,27 @@ def token_lengths(rows: list[dict], tokenizer) -> list[tuple[int, int]]:
     return lengths
 
 
+def label_lengths(rows: list[dict], row_lengths: list[tuple[int, int]], tokenizer) -> None:
+    """Adds to each labelled row its rendered and trained token counts and the tokens of its final reply's reasoning,
+    answer and last Lean block."""
+
+    def count(text: str) -> int:
+        return len(tokenizer(text, add_special_tokens=False)["input_ids"])
+
+    for row, (total, target) in zip(rows, row_lengths, strict=True):
+        if "labels" not in row:
+            continue
+        final = row["messages"][-1]
+        blocks = LEAN_FENCE.findall(final["content"])
+        row["labels"].update(
+            row_tokens=total,
+            trained_tokens=target,
+            reasoning_tokens=count(final.get("reasoning_content", "")),
+            answer_tokens=count(final["content"]),
+            proof_tokens=count(blocks[-1]) if blocks else 0,
+        )
+
+
 def drop_overlong(rows: list[dict], row_lengths: list[tuple[int, int]], max_length: int) -> tuple[list[dict], dict]:
     """The rows that fit `max_length` whole, and per source how many were dropped: a truncated row would lose the
     trained answer at its end."""
@@ -637,7 +674,11 @@ def main() -> None:
     parser.add_argument("--single-shot", action="store_true", help="add one statement-to-proof row per OMA target")
     parser.add_argument("--self-items", type=Path, nargs="+", default=[], help="round-0 items the self-samples answer")
     parser.add_argument(
-        "--self-passes", type=Path, nargs="+", default=[], help="round-0 checked passes, as an alternative"
+        "--self-passes",
+        type=Path,
+        nargs="+",
+        default=[],
+        help="round-0 checked passes (first-round or second-round), as an alternative",
     )
     parser.add_argument("--self-generations", type=Path, nargs="+", default=[], help="round-0 generation files")
     parser.add_argument("--self-verdicts", type=Path, nargs="+", default=[], help="their checker verdict files")
@@ -701,6 +742,7 @@ def main() -> None:
         "dropped_heldout_theorems": dropped_statements,
     }
     lengths = dict(zip((row["id"] for row in rows), token_lengths(rows, tokenizer), strict=True))
+    label_lengths(rows, [lengths[row["id"]] for row in rows], tokenizer)
     if args.max_length:
         fits = [lengths[row["id"]] for row in rows]
         rows, measured["dropped_over_max_length"] = drop_overlong(rows, fits, args.max_length)
