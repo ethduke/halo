@@ -1,0 +1,16 @@
+# Arm B: one row per round-0 prompt (build_teacher_mix_rows.py), Inkling-2-Small's strict pass of at most 3,000 tokens
+# where Mini is weak and Mini's own shortest such pass elsewhere, trained as the self rows were (sft_self_short.yaml):
+# Halo's one-GPU LoRA recipe for Inkling-2-Mini, three passes, effort low, the reasoning inside the trained span
+# (`overlay`). Run on Hugging Face Jobs through hf_job.sh, which sets JOB_INPUT and provides apply_overlay.
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overlay: true
+overrides:
+  dataset:
+    - ${JOB_INPUT}/sft_rows.jsonl
+  reasoning_effort_field: reasoning_effort
+  train_on_last_assistant_only: true
+  num_train_epochs: 3.0
+  warmup_steps: 5
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true
