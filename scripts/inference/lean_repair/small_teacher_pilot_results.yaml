@@ -1,0 +1,30 @@
+# One Inkling-2-Small answer at effort low on each of 199 round-0 training prompts, against Inkling-2-Mini's first of
+# four answers to the same prompts. Both graded by the strict checker under profile v4.33.1.
+date: 2026-12-06
+prompts:
+  count: 199
+  strata: {april_lme: 25, april_mlme: 25, april_thme: 25, april_tme: 25, mutant_rename: 33, mutant_thme: 33, mutant_tme: 33}
+  mini_passed_none_of_its_graded_answers: 65
+  overlap_with_evaluation_sets: 0
+route: hosted router, thinkingmachines/Inkling-2-Small:primeintellect, 16,384-token limit, temperature 0.6, top_p 0.95
+small_low:
+  strict_pass: 126
+  answers_over_4096_tokens: 18
+  stopped_at_token_limit: 4
+  completion_tokens: {median: 1686, mean: 2279}
+  strict_pass_within_4096_tokens: 123
+  strict_pass_within_3000_tokens: 111
+  strict_pass_where_mini_passed_none: 19
+  by_stratum: {april_lme: 9, april_mlme: 16, april_thme: 17, april_tme: 16, mutant_rename: 24, mutant_thme: 25, mutant_tme: 19}
+  tokens: {prompt: 261452, completion: 453509}
+  generate_wall_seconds: 215.0
+  check_wall_seconds: 551.2
+mini_low_first_answer:
+  strict_pass: 103
+  answers_over_4096_tokens: 79
+  stopped_at_token_limit: 12
+  completion_tokens: {median: 3241, mean: 4613}
+  strict_pass_within_4096_tokens: 76
+  strict_pass_within_3000_tokens: 60
+  by_stratum: {april_lme: 13, april_mlme: 10, april_thme: 13, april_tme: 12, mutant_rename: 17, mutant_thme: 19, mutant_tme: 19}
+agreement: {both_pass: 87, small_only: 39, mini_only: 16}

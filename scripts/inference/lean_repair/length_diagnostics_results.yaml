@@ -1,0 +1,31 @@
+# Two checks on untuned Inkling-2-Mini over the 194 provisional APRIL items: whether effort "minimal" shortens its
+# answers, and whether the first answers cut at 4,096 tokens hold a proof that an earlier forced answer would reach.
+effort_minimal_against_low:
+  route: hosted router, 16,384-token limit, temperature 0.6, top_p 0.95, strict checker, three rounds
+  date: 2026-12-06
+  low:
+    strict_within: {1: 81, 2: 116, 3: 126}
+    strict_within_when_every_answer_fits_4096: {1: 69, 2: 94, 3: 96}
+    requests: {1: 194, 2: 113, 3: 78}
+    answers_over_4096_tokens: {1: 62, 2: 55, 3: 50}
+    median_completion_tokens: {1: 2571, 2: 4001, 3: 5502}
+  minimal:
+    strict_within: {1: 87, 2: 116, 3: 129}
+    strict_within_when_every_answer_fits_4096: {1: 74, 2: 90, 3: 95}
+    requests: {1: 194, 2: 107, 3: 78}
+    answers_over_4096_tokens: {1: 59, 2: 54, 3: 44}
+    median_completion_tokens: {1: 2790, 2: 4213, 3: 5094}
+    tokens: {prompt: 443333, completion: 1897841}
+forced_early_answer:
+  setup: >-
+    The 58 round-1 answers cut at 4,096 tokens on one Modal B200 at effort low, each continued three times from the
+    first 1,500, 2,500 or 3,500 tokens of its own reasoning followed by the end-of-reasoning and answer markers, with
+    1,000 new tokens allowed.
+  date: 2026-12-06
+  generate_wall_seconds: 1500.4
+  by_reasoning_tokens_kept:
+    1500: {continuations: 58, with_proof_block: 58, hit_answer_limit: 14, strict_pass: 6}
+    2500: {continuations: 58, with_proof_block: 58, hit_answer_limit: 14, strict_pass: 6}
+    3500: {continuations: 58, with_proof_block: 58, hit_answer_limit: 15, strict_pass: 7}
+  items_passing_at_any_cut_point: 11
+  identical_answers: {1500_and_2500: 7, 2500_and_3500: 5}
