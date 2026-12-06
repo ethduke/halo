@@ -1,5 +1,8 @@
 # Run directories that go into the trace dataset (trace_dataset.py): the base_rate.yaml entry each was generated
-# with, and what its command line set beside that entry.
+# with, and what its command line set beside that entry. `checker` is the lean-checker commit that graded the run,
+# where it is known. A run with no report.json names its recorded strict passes within each round, and the results
+# file they come from.
+regrade_checker: 1b5d3e5d       # the commit of lean-checker whose verdicts fill the regrade columns
 runs:
   gpt-oss-20b: {entry: gpt-oss-20b}
   qwen3-4b: {entry: qwen3-4b}
@@ -16,3 +19,60 @@ runs:
     adapter: >-
       checkpoint-68 of sft_self_r0_axiom.yaml (LoRA, 4,209 training rows; the reasoning of its rows was left out
       of the loss by mistake)
+  inkling2-mini-sft3-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: >-
+      checkpoint-68 of sft_self_r0_axiom_reasoned.yaml (LoRA, the 4,209 training rows of sft_self_r0_axiom.yaml
+      with the reasoning inside the loss)
+    checker: dd12dcb7
+    regrade_file: sft3.verdicts.jsonl
+    strict_passed_within: [22]              # sft_self_r0_axiom_reasoned_results.yaml
+  inkling2-mini-sft4-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: &self_only checkpoint-54 of sft_self_r0_only.yaml (LoRA, 586 of the base model's own verified answers)
+    checker: 1b5d3e5d
+    strict_passed_within: [27]              # sft_self_r0_only_results.yaml, score
+  inkling2-mini-sft4-low-cap8192:           # the 16 answers of the run above that were cut, sampled again
+    entry: inkling2-mini-low
+    max_tokens: 8192
+    adapter: *self_only
+    checker: 1b5d3e5d
+    strict_passed_within: [3]               # sft_self_r0_only_results.yaml, tuned_cap_8192
+  inkling2-mini-sft4-low-rest130:           # the other 130 of the 194 items
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: *self_only
+    checker: 1b5d3e5d
+    strict_passed_within: [46]              # sft_self_r0_only_results.yaml, score_194: 73 less the 27 above
+  inkling2-mini-sft5-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: checkpoint-156 of sft_self_r0_full.yaml (LoRA, 2,635 of the base model's own verified answers)
+    checker: 1b5d3e5d
+    strict_passed_within: [71]              # sft_self_r0_full_results.yaml
+  inkling2-mini-sft6-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: checkpoint-69 of sft_self_r2.yaml (LoRA, 717 of the base model's own verified second-round repairs)
+    checker: 1b5d3e5d
+    strict_passed_within: [68, 92, 107]     # sft_self_r2_results.yaml
+# The round-0 self-sampling of the base model on training prompts (sampling_traces.py), under one directory: the run
+# directories with the first four answers (k4) and the follow-up requests (fu), and the files that graded them.
+self_sampling:
+  entry: inkling2-mini-hf-low
+  runs: [pilot, main]
+  first_round_checker: dd12dcb7
+  followup_checker: 1b5d3e5d
+  followup_verdicts: followups/fu.verdicts.jsonl
+  regrade_checker: 1b5d3e5d              # graded again the first-round answers that failed statement_changed
+  regrade_file: recheck/sc.verdicts.jsonl
+  ungradable_checks: [reference_failed, memory_limit]   # the item's own reference failed, or the REPL hit its memory cap
+  token_cap: 8192                        # prompt plus answer, the limit the summary counts passes under
+  summary: consolidated/summary.json     # the counts the rows must reproduce
+  hard:                                  # later first-round answers to the prompts those runs rarely solved
+    tags: [pilot, rest]
+    checker: 1b5d3e5d
+    summary: summary.json                # in the hard-prompt directory
+    summary_with_first: consolidated-with-hard/summary.json   # in the sampling directory: both samplings together
