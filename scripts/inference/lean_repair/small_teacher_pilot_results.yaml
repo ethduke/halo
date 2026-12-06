@@ -28,3 +28,24 @@ mini_low_first_answer:
   strict_pass_within_3000_tokens: 60
   by_stratum: {april_lme: 13, april_mlme: 10, april_thme: 13, april_tme: 12, mutant_rename: 17, mutant_thme: 19, mutant_tme: 19}
 agreement: {both_pass: 87, small_only: 39, mini_only: 16}
+# The same route over all 2,000 round-0 prompts, the 199 above included, one answer each.
+full_set:
+  prompts: 2000
+  finished_and_graded: 1985
+  stopped_at_token_limit: 15
+  strict_pass: 1332
+  answers_over_4096_tokens: 167
+  median_completion_tokens: 1521.5
+  strict_pass_within_4096_tokens: 1289
+  strict_pass_within_3000_tokens: 1163
+  where_mini_passed_none_of_4_to_8_answers: {prompts: 550, strict_pass: 160, strict_pass_within_3000_tokens: 120}
+  where_mini_passed_at_most_three_quarters: {prompts: 1261, strict_pass_within_3000_tokens: 538}
+  by_stratum:
+    april_lme: 138 of 251
+    april_mlme: 124 of 251
+    april_thme: 169 of 249
+    april_tme: 169 of 249
+    mutant_rename: 234 of 334
+    mutant_thme: 245 of 333
+    mutant_tme: 253 of 333
+  tokens: {prompt: 2599810, completion: 4085155}
