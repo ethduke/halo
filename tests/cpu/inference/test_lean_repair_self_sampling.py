@@ -210,5 +210,35 @@ def test_select_keeps_the_shortest_pass_of_each_hard_item(tmp_path):
     assert left_out == {"item solved too often": 1, "too long": 2, "longer pass of a picked item": 1}
 
 
+def test_select_keeps_a_second_shortest_pass_only_when_its_proof_differs(tmp_path):
+    consolidated, out = tmp_path / "consolidated", tmp_path / "out"
+    consolidated.mkdir()
+    _write(consolidated / "item_pass_counts.jsonl", [{"item_id": "a", "passes": 8, "graded": 8}])
+
+    def passed(answer_id, tokens, proof):
+        return {"id": answer_id, "item_id": "a", "content": f"```lean\n{proof}\n```", "reasoning": "r",
+                "completion_tokens": tokens, "fits_token_cap": True}  # fmt: skip
+
+    _write(
+        consolidated / "first_round_passes.jsonl",
+        [
+            passed("a#0", 100, "simp"),
+            passed("a#1", 200, "simp  "),
+            passed("a#2", 300, "omega"),
+            passed("a#3", 400, "rfl"),
+        ],
+    )
+    _write(consolidated / "round2_passes.jsonl", [])
+    self_sampling.select(
+        argparse.Namespace(
+            consolidated=consolidated, out=out, max_pass_rate=1.0, max_completion_tokens=3000, per_item=2
+        )
+    )
+    picked = _read(out / "selected_first_round.jsonl")
+    assert [(r["id"], r["item_passes"], r["item_graded"]) for r in picked] == [("a#0", 8, 8), ("a#2", 8, 8)]
+    left_out = json.loads((out / "selection.json").read_text())["first_round"]["left_out"]
+    assert left_out == {"same proof as a picked pass": 1, "longer pass of a picked item": 1}
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

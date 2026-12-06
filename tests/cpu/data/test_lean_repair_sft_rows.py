@@ -13,6 +13,7 @@ import pytest
 from halo.data.collators.padded import DataCollatorForCompletionOnlyLM
 from scripts.before_training.lean_repair.build_sft_rows import (
     REPAIR_NOTE,
+    SELF_REPAIR_SOURCE,
     SELF_SOURCE,
     apply_efforts,
     april_chains,
@@ -22,6 +23,7 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     drop_overlong,
     edit_sentence,
     error_head,
+    label_lengths,
     limit_per_prompt,
     load_heldout_statements,
     mutant_chains,
@@ -304,6 +306,40 @@ def test_the_per_prompt_limit_keeps_a_prompt_s_earliest_rows_that_survived_the_l
         "april/x/y",
     ]
     assert over == 1
+
+
+def test_a_second_round_pass_replays_the_attempt_and_feedback_its_request_showed_and_keeps_its_labels():
+    shown = "Lean rejected the proof: simp_all made no progress. Fix it."
+    first = {"id": "r0-0001#0", "content": PASS["content"], "reasoning": "Short.", "completion_tokens": 40}
+    first |= {"item_passes": 2, "item_graded": 8}
+    second = {**first, "id": "r0-0001#5.r2", "attempt1": "```lean\nbad\n```", "feedback": shown}
+    chains, _ = self_pass_chains([ITEM], [second, first])
+    rows = [chain.row() for chain in chains]
+    assert [(row["id"], row["source"], row["rounds"]) for row in rows] == [
+        (f"{SELF_SOURCE}/r0-0001#0", SELF_SOURCE, 1),
+        (f"{SELF_REPAIR_SOURCE}/r0-0001#5.r2", SELF_REPAIR_SOURCE, 2),
+    ]
+    assert rows[1]["messages"][2:4] == [
+        {"role": "assistant", "content": "```lean\nbad\n```"},
+        {"role": "user", "content": shown},
+    ]
+    assert rows[1]["messages"][1]["content"] == first_user_message(ITEM)
+    assert rows[0]["labels"] == {"completion_tokens": 40, "item_passes": 2, "item_graded": 8}
+    apply_efforts(rows, {SELF_SOURCE: "low", SELF_REPAIR_SOURCE: "low"})
+    tokenizer = _tokenizer(rows)
+    lengths = token_lengths(rows, tokenizer)
+    label_lengths(rows, lengths, tokenizer)
+    labels = rows[0]["labels"]
+    assert (labels["row_tokens"], labels["trained_tokens"]) == lengths[0]
+    assert labels["reasoning_tokens"] == 2  # "Short" "."
+    assert labels["proof_tokens"] < labels["answer_tokens"] < labels["trained_tokens"]
+    # The per-prompt limit counts each round apart.
+    more = [
+        {"id": f"{source}/r0-0001#{k}", "source": source}
+        for source in (SELF_SOURCE, SELF_REPAIR_SOURCE)
+        for k in (1, 2)
+    ]
+    assert limit_per_prompt(more, 1)[1] == 2
 
 
 def test_the_reasoning_segment_trains_with_the_answer_at_the_row_s_effort():

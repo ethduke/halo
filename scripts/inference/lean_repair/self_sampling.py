@@ -433,9 +433,10 @@ def hard_passes(args: argparse.Namespace) -> None:
 def select(args: argparse.Namespace) -> None:
     """SFT picks from a consolidated directory: on each item whose first-round pass rate is at most
     `--max-pass-rate`, its `--per-item` shortest passes of at most `--max-completion-tokens`, from the first round
-    and, apart, from the second. An item the base model nearly always solves teaches little, and a short pass keeps
-    the answer inside the eval's token cap. First-round picks keep the generation fields `build_sft_rows.py
-    --self-passes` reads."""
+    and, apart, from the second; a pass whose proof repeats a shorter picked one is skipped. An item the base model
+    nearly always solves teaches little, and a short pass keeps the answer inside the eval's token cap. Picks keep the
+    generation fields `build_sft_rows.py --self-passes` and `--self-repair-passes` read, plus the item's first-round
+    `item_passes` and `item_graded`."""
     counts = {r["item_id"]: r for r in read_jsonl(args.consolidated / "item_pass_counts.jsonl")}
     hard = {i for i, r in counts.items() if r["passes"] <= args.max_pass_rate * r["graded"]}
 
@@ -450,9 +451,18 @@ def select(args: argparse.Namespace) -> None:
                 by_item[row["item_id"]].append(row)
         picked = []
         for item_id in sorted(by_item):
-            ranked = sorted(by_item[item_id], key=lambda row: (row["completion_tokens"], row["id"]))
-            picked += ranked[: args.per_item]
-            left_out["longer pass of a picked item"] += len(ranked[args.per_item :])
+            kept, proofs = [], set()
+            for row in sorted(by_item[item_id], key=lambda row: (row["completion_tokens"], row["id"])):
+                proof = _proof_key(row["content"])
+                if len(kept) == args.per_item:
+                    left_out["longer pass of a picked item"] += 1
+                elif proof in proofs:
+                    left_out["same proof as a picked pass"] += 1
+                else:
+                    kept.append(row)
+                    proofs.add(proof)
+            rate = {"item_passes": counts[item_id]["passes"], "item_graded": counts[item_id]["graded"]}
+            picked += [{**row, **rate} for row in kept]
         return picked, left_out
 
     first, first_left = shortest(read_jsonl(args.consolidated / "first_round_passes.jsonl"))
