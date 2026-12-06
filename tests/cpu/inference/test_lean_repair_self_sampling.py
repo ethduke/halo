@@ -210,5 +210,70 @@ def test_select_keeps_the_shortest_pass_of_each_hard_item(tmp_path):
     assert left_out == {"item solved too often": 1, "too long": 2, "longer pass of a picked item": 1}
 
 
+def _repair_run(tmp_path, eval_hash: str = "e" * 64):
+    """A round-0 run whose items fail in different ways, its empty follow-ups, an eval list and a held-out list."""
+    run, followups = tmp_path / "run", tmp_path / "fu"
+    run.mkdir()
+    followups.mkdir()
+    _first_round(
+        run,
+        {
+            "solved": [True, True, True, True],
+            "rare": [True, False, False, False],
+            "never": [False, "sorry", False, False],
+        },
+    )
+    generations = _read(run / "k4.generations.jsonl")
+    # rare#1 was cut off with no Lean block, so the finished rare#2 that Lean rejected is the attempt to replay
+    generations[5] = {**generations[5], "content": "", "finish_reason": "length"}
+    _write(run / "k4.generations.jsonl", generations)
+    verdicts = _read(run / "k4.verdicts.jsonl")
+    verdicts[9] = _verdict("never#1", False, check="sorry")  # a sorry ranks below a Lean error
+    verdicts[8] = _verdict("never#0", False, check="statement_changed")  # never replayed
+    _write(run / "k4.verdicts.jsonl", verdicts)
+    _write(followups / "fu.generations.jsonl", [_answer("rare#2.r2", "rfl")])
+    _write(followups / "fu.verdicts.jsonl", [_verdict("rare#2.r2", True)])
+    _write(tmp_path / "eval.jsonl", [{"src_hash": eval_hash, "incorrect_proof": "theorem e : 2 = 2 := by\n  simp"}])
+    (tmp_path / "heldout.txt").write_text("other-group\n")
+    return argparse.Namespace(
+        runs=[run],
+        followups=followups,
+        extra=[],
+        eval_items=tmp_path / "eval.jsonl",
+        heldout_groups=[tmp_path / "heldout.txt"],
+        run=tmp_path / "repair",
+        tag="sr",
+        answers=2,
+        max_prompts=0,
+    )
+
+
+def test_repair_requests_replay_one_finished_failed_attempt_per_item_hardest_first(tmp_path):
+    args = _repair_run(tmp_path)
+    self_sampling.repair_requests(args)
+    items = _read(args.run / "items.jsonl")
+    assert [(i["id"], i["attempt_id"], i["attempt_kind"]) for i in items] == [
+        ("never", "never#2", "does_not_compile"),
+        ("rare", "rare#2", "does_not_compile"),
+    ]
+    assert [i["mini_round2_passed"] for i in items] == [None, 1]
+    assert (items[1]["item_passes"], items[1]["item_graded"]) == (1, 4)
+    requests = _read(args.run / "sr.requests.jsonl")
+    assert [r["id"] for r in requests] == ["never#s0", "rare#s0", "never#s1", "rare#s1"]
+    messages = requests[1]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert "tactic2" in messages[2]["content"] and "unknown tactic" in messages[3]["content"]
+    args.max_prompts = 1
+    self_sampling.repair_requests(args)
+    assert [i["id"] for i in _read(args.run / "items.jsonl")] == ["never"]
+
+
+def test_repair_requests_refuse_a_held_out_item(tmp_path):
+    args = _repair_run(tmp_path)
+    (tmp_path / "heldout.txt").write_text("rare\n")  # a mutant's held-out group in the list's bare form
+    with pytest.raises(ValueError, match="held-out group rare"):
+        self_sampling.repair_requests(args)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
