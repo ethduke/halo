@@ -28,6 +28,8 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from transformers import AutoTokenizer
+
 from scripts.before_training.lean_repair import oma_corpus
 from scripts.before_training.lean_repair.build_sft_rows import DECLARATION, LEAN_COMMENT, eval_group, load_group_lists
 from scripts.before_training.lean_repair.oma_corpus import COMMON_SHARE, TOKEN, normalise, shingles
@@ -45,6 +47,23 @@ POOL_TEXT_FIELDS = (
     "statement",
 )
 HISTOGRAM_STEP = 0.1
+SPLIT_RULE = (
+    "A row's group is its theorem group in eval form: an open-math-agents problem group (catalog group key), "
+    "april:<src_hash[:16]> for an APRIL source theorem, axiom-port:<owner/repo> for an AxiomMath port, and the item's "
+    "group for a self-sampled or teacher row. A group is eval when it is held out (the held-out groups lists) or names "
+    "a held-out repo; every other group is train. No group is both, and a train row that matches an eval text "
+    "(exact proof, equal or near-equal target statement, or shingle containment) is removed even when its group differs."
+)
+LABEL_FIELDS = (
+    "source",
+    "error_type",
+    "rounds_to_fix",
+    "completion_tokens",
+    "reasoning_tokens",
+    "proof_tokens",
+    "mini_pass",
+    "small_pass",
+)
 # A row statement this similar (token SequenceMatcher ratio) to an eval target restates it with a symbol or a binder
 # changed: `... > 5 * x` against `... ≥ 5 * x`, or one extra unused variable. Shorter statements match too easily.
 STATEMENT_SIMILARITY = 0.9
@@ -192,13 +211,97 @@ def provenance(row: dict, table: dict, axiom_licences: dict) -> dict:
     }
 
 
-SPLIT_RULE = (
-    "A row's group is its theorem group in eval form: an open-math-agents problem group (catalog group key), "
-    "april:<src_hash[:16]> for an APRIL source theorem, axiom-port:<owner/repo> for an AxiomMath port, and the item's "
-    "group for a self-sampled or teacher row. A group is eval when it is held out (the held-out groups lists) or names "
-    "a held-out repo; every other group is train. No group is both, and a train row that matches an eval text "
-    "(exact proof, equal or near-equal target statement, or shingle containment) is removed even when its group differs."
-)
+def _sampled_item(answer_id: str) -> str:
+    return answer_id.partition("#")[0]
+
+
+class Labeller:
+    """Item labels in one schema for rows and pool records. Pass rates come only from the round-0 training prompts:
+    Mini's first-round k of n, and Inkling-2-Small's strict passes of its own answers; any other prompt, and a round-0
+    prompt that matches an eval text, gets `null`."""
+
+    def __init__(self, tokenizer, items: list[dict], pass_counts: list[dict], small: list[dict], excluded: set[str]):
+        self.tokenizer = tokenizer
+        self.item_ids = {item["id"] for item in items}
+        self.error_types = {item["id"]: item["error_type"] for item in items}
+        self.by_broken = {oma_corpus.sha256(normalise(item["incorrect_proof"])): item["id"] for item in items}
+        self.mini = {r["item_id"]: (r["passes"], r["graded"]) for r in pass_counts if r["item_id"] not in excluded}
+        small_counts = collections.defaultdict(lambda: [0, 0])
+        for verdict in small:
+            item = _sampled_item(verdict["id"])
+            if item not in self.item_ids:
+                raise ValueError(f"Small verdict {verdict['id']} answers no round-0 training prompt.")
+            small_counts[item][0] += bool(verdict["strict_pass"] and not verdict.get("cut_off"))
+            small_counts[item][1] += 1
+        self.small = {item: tuple(kn) for item, kn in small_counts.items() if item not in excluded}
+
+    def item_of(self, answer_id: str | None, broken: str | None) -> str | None:
+        """The round-0 item a row or record answers: its own id's prefix, else the item with its broken proof."""
+        if answer_id and _sampled_item(answer_id.rpartition("/")[2]) in self.item_ids:
+            return _sampled_item(answer_id.rpartition("/")[2])
+        return self.by_broken.get(oma_corpus.sha256(normalise(broken))) if broken else None
+
+    def count(self, text: str | None) -> int | None:
+        return None if text is None else len(self.tokenizer(text, add_special_tokens=False)["input_ids"])
+
+    def label(self, family: str, error_type: str | None, rounds: int, item: str | None, answer: dict) -> dict:
+        """`answer` holds the trained reply's `reasoning` and `content` (either may be absent) and its `proof`; a
+        record without an error type takes its round-0 item's."""
+        reasoning, content = self.count(answer.get("reasoning")), self.count(answer.get("content"))
+        mini, small = self.mini.get(item), self.small.get(item)
+        return {
+            "source": family,
+            "error_type": error_type or self.error_types.get(item),
+            "rounds_to_fix": rounds,
+            "completion_tokens": None if content is None else content + (reasoning or 0),
+            "reasoning_tokens": reasoning,
+            "proof_tokens": self.count(answer.get("proof")),
+            "round0_item": item,
+            "mini_pass": {"k": mini[0], "n": mini[1]} if mini else None,
+            "small_pass": {"k": small[0], "n": small[1]} if small else None,
+        }
+
+
+def _last_block(text: str | None) -> str | None:
+    blocks = LEAN_BLOCK.findall(text or "")
+    return blocks[-1] if blocks else text
+
+
+def row_labels(row: dict, family: str, labeller: Labeller) -> dict:
+    """The labels of one chat row: its slice, rounds, broken proof's round-0 item and final reply."""
+    broken = LEAN_BLOCK.findall(row["messages"][1]["content"])
+    final = row["messages"][-1]
+    answer = {
+        "reasoning": final.get("reasoning_content"),
+        "content": final["content"],
+        "proof": _last_block(final["content"]),
+    }
+    item = labeller.item_of(row["id"], broken[0] if broken else None)
+    return labeller.label(family, row["slice"], row["rounds"], item, answer)
+
+
+def record_labels(record: dict, family: str, labeller: Labeller) -> dict:
+    """The labels of one source-pool record: a sampled answer, or a gold pair whose fix is the proof."""
+    if "content" in record:
+        answer = {
+            "reasoning": record.get("reasoning"),
+            "content": record["content"],
+            "proof": _last_block(record["content"]),
+        }
+    else:
+        answer = {"proof": record.get("correct_proof") or record.get("fixed_proof")}
+    family = record["source"] if family == "record" else family
+    rounds = int(record["round"]) if "round" in record else (2 if "attempt1" in record else 1)
+    error_type = record.get("error_type") or record.get("slice") or ("port" if family == "axiommath" else None)
+    item = labeller.item_of(record.get("item_id") or record.get("id"), record.get("incorrect_proof"))
+    return labeller.label(family, error_type, rounds, item, answer)
+
+
+def label_coverage(labels: list[dict]) -> dict:
+    """Per label field, the share of labelled items that carry a value."""
+    return {
+        f: round(sum(lab[f] is not None for lab in labels) / len(labels), 4) if labels else 0.0 for f in LABEL_FIELDS
+    }
 
 
 def build_manifest(
@@ -237,7 +340,16 @@ def main() -> None:
     parser.add_argument("--provenance", type=Path, required=True)
     parser.add_argument("--axiom-broken", type=Path, required=True, help="axiom_port_broken.jsonl, for repo licences")
     parser.add_argument("--row-sets", nargs="+", required=True, help="name=sft_rows.jsonl")
-    parser.add_argument("--pools", nargs="*", default=[], help="name=records.jsonl; only hit ids are written")
+    parser.add_argument(
+        "--pools",
+        nargs="*",
+        default=[],
+        help="name=family:records.jsonl (family `record`: each record's own `source`); hit ids and labels, no copies",
+    )
+    parser.add_argument("--tokenizer", required=True, help="Mini's tokenizer, for the label lengths")
+    parser.add_argument("--round0-items", type=Path, nargs="+", required=True, help="the sampled training prompts")
+    parser.add_argument("--round0-pass-counts", type=Path, required=True, help="consolidate's item_pass_counts.jsonl")
+    parser.add_argument("--small-verdicts", type=Path, nargs="*", default=[], help="Inkling-2-Small verdict files")
     parser.add_argument("--april-items", type=Path, required=True)
     parser.add_argument("--dev-ids", type=Path, required=True)
     parser.add_argument("--reservoir", type=Path, required=True)
@@ -257,6 +369,10 @@ def main() -> None:
     texts = load_eval(args)
     index = EvalIndex(texts, args.min_shingles)
     cache: dict[str, dict] = {}
+    round0_items = [json.loads(line) for path in args.round0_items for line in path.open()]
+    in_eval_group = sorted(i["id"] for i in round0_items if eval_group(i["group"]) in held_groups)
+    if in_eval_group:
+        raise ValueError(f"Round-0 prompts {in_eval_group[:5]} sit in eval groups, so no label may come from them.")
 
     def verdict(row: dict) -> dict:
         lean = row_texts(row)
@@ -287,8 +403,18 @@ def main() -> None:
             "nearest": index.labels[found["eval_in_row"][1]] if found["eval_in_row"][1] is not None else None,
         }
 
+    excluded = {item["id"] for item in round0_items if verdict(item)["reasons"]}
+    labeller = Labeller(
+        AutoTokenizer.from_pretrained(args.tokenizer),
+        round0_items,
+        [json.loads(line) for line in args.round0_pass_counts.open()],
+        [json.loads(line) for path in args.small_verdicts for line in path.open()],
+        excluded,
+    )
+    all_row_labels: dict[str, dict] = {}
     report = {
         "containment": args.containment,
+        "round0_prompts_matching_eval": len(excluded),
         "min_shingles": args.min_shingles,
         "eval_texts": collections.Counter(s for sets in index.sets for s in sets),
         "row_sets": {},
@@ -310,7 +436,10 @@ def main() -> None:
                 by_set.update(v["eval_sets"])
                 continue
             after[row["source"]] += 1
-            kept.append({**row, "provenance": provenance(row, table, axiom_licences)})
+            contract = provenance(row, table, axiom_licences)
+            labels = {**row.get("labels", {}), **row_labels(row, contract["source"], labeller)}
+            all_row_labels[row["id"]] = labels
+            kept.append({**row, "provenance": contract, "labels": labels})
         kept_groups[name] = {r["provenance"]["group"] for r in kept}
         kept_repos[name] = {r["provenance"]["repo"] for r in kept if r["provenance"]["repo"]}
         out = args.out / "row_sets" / name
@@ -328,8 +457,11 @@ def main() -> None:
             "hits_by_eval_set": dict(sorted(by_set.items())),
         }
         print(name, report["row_sets"][name], flush=True)
-    for name, path in _named(args.pools):
-        total, hits = 0, []
+    pool_labels: list[dict] = []
+    for name, spec in _named(args.pools):
+        family, _, path = str(spec).partition(":")
+        path = Path(path)
+        total, hits, labels = 0, [], []
         by_reason, by_set = collections.Counter(), collections.Counter()
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "rt") as f:
@@ -337,8 +469,9 @@ def main() -> None:
                 record = json.loads(line)
                 total += 1
                 v = verdict(record)
+                record_id = record.get("id") or record.get("fixed_id") or record.get("problem_id") or n
+                labels.append({"id": record_id, "line": n, **record_labels(record, family, labeller)})
                 if v["reasons"]:
-                    record_id = record.get("id") or record.get("fixed_id") or record.get("problem_id") or n
                     hits.append({"id": record_id, "line": n, **v})
                     by_reason.update(v["reasons"])
                     by_set.update(v["eval_sets"])
@@ -346,13 +479,23 @@ def main() -> None:
         out.mkdir(parents=True, exist_ok=True)
         with (out / f"{name}.hits.jsonl").open("w") as f:
             f.writelines(json.dumps(h, ensure_ascii=False) + "\n" for h in hits)
+        with (out / f"{name}.labels.jsonl").open("w") as f:
+            f.writelines(json.dumps(lab, ensure_ascii=False) + "\n" for lab in labels)
+        pool_labels += labels
         report["pools"][name] = {
             "records": total,
             "hits": len(hits),
             "hits_by_reason": dict(sorted(by_reason.items())),
             "hits_by_eval_set": dict(sorted(by_set.items())),
+            "label_coverage": label_coverage(labels),
         }
         print(name, report["pools"][name], flush=True)
+    report["label_coverage"] = {
+        "rows_distinct": len(all_row_labels),
+        "rows": label_coverage(list(all_row_labels.values())),
+        "pool_items": len(pool_labels),
+        "pools": label_coverage(pool_labels),
+    }
     report["max_containment_histogram_rows"] = {f"{k:.1f}": n for k, n in sorted(histogram.items()) if n}
     (args.out / "report.json").write_text(json.dumps(report, indent=1, default=dict) + "\n")
     manifest = build_manifest(args, kept_groups, kept_repos)

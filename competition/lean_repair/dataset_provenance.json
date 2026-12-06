@@ -77,6 +77,12 @@
    "checker": "check_proofs.py@1b5d3e5d [e]: strict rule",
    "statement_unchanged": true,
    "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "small-repair": {
+   "family": "small-repair",
+   "checker": "check_proofs.py@1b5d3e5d [e]: strict rule",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
   }
  },
  "licences": {
@@ -84,6 +90,7 @@
   "april": "Apache-2.0 (APRIL card; correct proofs from Herald, Lean Workbook, NuminaMath-LEAN, all Apache-2.0) [m]; line/multi-line mutations written by an unnamed DeepSeek model [u]",
   "real": "Apache-2.0 by Left to Solve CONTRIBUTING clause (2026-11-29) [m]; rejected-PR text from before the clause [u]",
   "self": "Apache-2.0 (Inkling-2-Mini outputs, model card) [m]; prompt keeps its source's licence",
-  "teacher": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; prompt keeps its source's licence"
+  "teacher": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; prompt keeps its source's licence",
+  "small-repair": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; the failed attempt is Inkling-2-Mini's (Apache-2.0); prompt keeps its source's licence"
  }
 }

@@ -4,7 +4,14 @@ symbol changed, or most of its text) and keeps one that only shares a helper lem
 
 import pytest
 
-from scripts.before_training.lean_repair.dataset_contract import EvalIndex, row_texts, statements
+from scripts.before_training.lean_repair.dataset_contract import (
+    EvalIndex,
+    Labeller,
+    record_labels,
+    row_labels,
+    row_texts,
+    statements,
+)
 
 EVAL_PROOF = (
     "theorem t358 (x : ℝ) : 5 * x ^ 4 + x ^ 2 + 2 ≥ 5 * x := by\n"
@@ -72,6 +79,54 @@ def test_a_shared_helper_lemma_or_oma_target_alone_is_no_hit():
     )
     assert found["statement"] == [] and found["exact"] == []
     assert found["eval_in_row"][0] < 0.8
+
+
+class _Words:
+    """A whitespace tokenizer: one token per word."""
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": text.split()}
+
+
+def _labeller(excluded=frozenset()) -> Labeller:
+    items = [
+        {"id": "r0-0001", "incorrect_proof": "theorem a : 1 = 1 := by simp_arith", "error_type": "tme"},
+        {"id": "r0-0002", "incorrect_proof": "theorem b : 2 = 2 := by simp_arith", "error_type": "lme"},
+    ]
+    counts = [{"item_id": "r0-0001", "passes": 3, "graded": 8}, {"item_id": "r0-0002", "passes": 0, "graded": 20}]
+    small = [{"id": "r0-0001#s0", "strict_pass": True}, {"id": "r0-0002#s0", "strict_pass": True, "cut_off": True}]
+    return Labeller(_Words(), items, counts, small, set(excluded))
+
+
+def test_a_self_row_takes_its_prompt_s_pass_rates_and_its_reply_s_lengths():
+    row = _chat("theorem a : 1 = 1 := by\n  rfl\n")
+    row |= {"id": "self-r2/r0-0001#4.r2", "slice": "tme", "rounds": 2}
+    row["messages"][-1]["reasoning_content"] = "one two three"
+    labels = row_labels(row, "self", _labeller())
+    assert labels["mini_pass"] == {"k": 3, "n": 8} and labels["small_pass"] == {"k": 1, "n": 1}
+    assert (labels["round0_item"], labels["rounds_to_fix"], labels["error_type"]) == ("r0-0001", 2, "tme")
+    assert labels["reasoning_tokens"] == 3
+    assert labels["completion_tokens"] == 3 + len(row["messages"][-1]["content"].split())
+    assert labels["proof_tokens"] == len("theorem a : 1 = 1 := by\n  rfl\n".split())
+
+
+def test_a_gold_pair_finds_its_prompt_by_broken_proof_and_a_cut_off_teacher_answer_is_no_pass():
+    gold = {"incorrect_proof": "theorem b : 2 = 2 :=  by simp_arith", "correct_proof": "theorem b : 2 = 2 := rfl"}
+    labels = record_labels({**gold, "error_type": "thme"}, "april", _labeller())
+    assert labels["round0_item"] == "r0-0002" and labels["mini_pass"] == {"k": 0, "n": 20}
+    assert labels["small_pass"] == {"k": 0, "n": 1}
+    assert labels["completion_tokens"] is None and labels["reasoning_tokens"] is None
+
+
+def test_an_unsampled_prompt_or_one_matching_the_eval_has_no_pass_rate():
+    unsampled = record_labels(
+        {"incorrect_proof": "theorem c : 3 = 3 := by simp", "error_type": "tme"}, "mutant", _labeller()
+    )
+    assert unsampled["round0_item"] is None and unsampled["mini_pass"] is None and unsampled["small_pass"] is None
+    matched = record_labels({"item_id": "r0-0001", "content": "x"}, "self", _labeller({"r0-0001"}))
+    assert matched["mini_pass"] is None and matched["small_pass"] is None
+    # A record without its own error type takes its prompt's.
+    assert matched["error_type"] == "tme"
 
 
 if __name__ == "__main__":
