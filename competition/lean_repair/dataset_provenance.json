@@ -1,0 +1,96 @@
+{
+ "lean": "4.33.1",
+ "mathlib": "0df444a",
+ "sources": {
+  "oma-mutant": {
+   "family": "mutant",
+   "checker": "lean_check.py@04c28f90 [e]: broken proof fails, fixed proof compiles, axioms within propext/Classical.choice/Quot.sound",
+   "statement_unchanged": "true by construction: the fix is the source's merged proof",
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound",
+   "repo": "lefttosolve2/open-math-agents"
+  },
+  "april": {
+   "family": "april",
+   "checker": "lean_check.py@04c28f90 [e]: broken proof fails, fixed proof compiles, axioms within propext/Classical.choice/Quot.sound",
+   "statement_unchanged": "true by construction: the fix is APRIL's correct proof",
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound",
+   "repo": "hf:uw-math-ai/APRIL"
+  },
+  "real-rejected_pr": {
+   "family": "real",
+   "checker": "lean_check.py@7d5a286f [e] via run_real_check.py: main-theorem type and statement imports compared with main",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound",
+   "repo": "lefttosolve2/open-math-agents"
+  },
+  "real-multi_commit": {
+   "family": "real",
+   "checker": "lean_check.py@7d5a286f [e] via run_real_check.py: main-theorem type and statement imports compared with main",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound",
+   "repo": "lefttosolve2/open-math-agents"
+  },
+  "axiommath-port-4.33.1": {
+   "family": "axiommath",
+   "checker": "check_proofs.py@dd12dcb7 [m]: strict rule",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "self-r0": {
+   "family": "self",
+   "checker": "check_proofs.py@1b5d3e5d [m]: strict rule (compiles, no sorry, statement unchanged, standard axioms)",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "self-r2": {
+   "family": "self",
+   "checker": "check_proofs.py@1b5d3e5d [m]: strict rule (compiles, no sorry, statement unchanged, standard axioms)",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "self-sel": {
+   "family": "self",
+   "checker": "check_proofs.py@1b5d3e5d [m]: strict rule (compiles, no sorry, statement unchanged, standard axioms)",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "self-sel-r2": {
+   "family": "self",
+   "checker": "check_proofs.py@1b5d3e5d [m]: strict rule (compiles, no sorry, statement unchanged, standard axioms)",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "self-chosen": {
+   "family": "self",
+   "checker": "check_proofs.py@1b5d3e5d [m]: strict rule (compiles, no sorry, statement unchanged, standard axioms)",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "self-hard": {
+   "family": "self",
+   "checker": "check_proofs.py@1b5d3e5d [e]: strict rule (hard-prompt run, Dec 5)",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "small-r0": {
+   "family": "teacher",
+   "checker": "check_proofs.py@1b5d3e5d [e]: strict rule",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  },
+  "small-repair": {
+   "family": "small-repair",
+   "checker": "check_proofs.py@1b5d3e5d [e]: strict rule",
+   "statement_unchanged": true,
+   "axiom_check": "pass: only propext, Classical.choice, Quot.sound"
+  }
+ },
+ "licences": {
+  "mutant": "Apache-2.0 (Left to Solve Lean files, NOTICE) [m]",
+  "april": "Apache-2.0 (APRIL card; correct proofs from Herald, Lean Workbook, NuminaMath-LEAN, all Apache-2.0) [m]; line/multi-line mutations written by an unnamed DeepSeek model [u]",
+  "real": "Apache-2.0 by Left to Solve CONTRIBUTING clause (2026-11-29) [m]; rejected-PR text from before the clause [u]",
+  "self": "Apache-2.0 (Inkling-2-Mini outputs, model card) [m]; prompt keeps its source's licence",
+  "teacher": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; prompt keeps its source's licence",
+  "small-repair": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; the failed attempt is Inkling-2-Mini's (Apache-2.0); prompt keeps its source's licence"
+ }
+}

@@ -172,21 +172,21 @@ def filter_candidates(args: argparse.Namespace) -> None:
         for r in kept
         if edit_inside_target(r)
     ]
-    proof_shingles = [assemble_eval.shingles(r["correct_proof"]) for r in inside]
+    proof_shingles = [oma_corpus.shingles(r["correct_proof"]) for r in inside]
     frequency = collections.Counter(h for s in proof_shingles for h in s)
-    common = {h for h, n in frequency.items() if n > assemble_eval.COMMON_SHARE * len(inside)}
+    common = {h for h, n in frequency.items() if n > oma_corpus.COMMON_SHARE * len(inside)}
     lookup = collections.defaultdict(list)
     for i, shingle_set in enumerate(proof_shingles):
         for h in shingle_set - common:
             lookup[h].append(i)
-    exact = {oma_corpus.sha256(assemble_eval.normalise(r["correct_proof"])): i for i, r in enumerate(inside)}
+    exact = {oma_corpus.sha256(oma_corpus.normalise(r["correct_proof"])): i for i, r in enumerate(inside)}
     best: dict[int, tuple[float, str]] = {}
     duplicates, scanned = set(), collections.Counter()
     for label, text in readable_texts(args):
         scanned[label.split(":")[0]] += 1
-        if (i := exact.get(oma_corpus.sha256(assemble_eval.normalise(text)))) is not None:
+        if (i := exact.get(oma_corpus.sha256(oma_corpus.normalise(text)))) is not None:
             duplicates.add(i)
-        for i, n in collections.Counter(i for h in assemble_eval.shingles(text) for i in lookup.get(h, ())).items():
+        for i, n in collections.Counter(i for h in oma_corpus.shingles(text) for i in lookup.get(h, ())).items():
             share = n / max(len(proof_shingles[i] - common), 1)
             if share > best.get(i, (0.0, ""))[0]:
                 best[i] = (share, label)

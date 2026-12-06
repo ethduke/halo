@@ -8,6 +8,11 @@ from pathlib import Path
 MAIN_THEOREM = re.compile(r"^\s*(?:theorem|lemma)\s+(OMA\.(?:solution|disproof))\b", re.M)
 KINDS = ("proofs", "statements", "reductions")
 COMMENT_TOKEN = re.compile(r"/-|-/|--")
+# Lean tokens for the near-duplicate measures, and the shingle width they compare.
+TOKEN = re.compile(r"[\w'.!?]+|[^\s\w]")
+SHINGLE = 5
+# A shingle found in more than this share of a corpus's texts is boilerplate, left out of containment.
+COMMON_SHARE = 0.05
 
 
 def strip_comments(text: str) -> str:
@@ -33,6 +38,17 @@ def strip_comments(text: str) -> str:
 def code_body(text: str) -> str:
     """Comment-free text without import lines: what a near-duplicate check compares."""
     return "\n".join(line for line in strip_comments(text).splitlines() if not line.startswith("import "))
+
+
+def normalise(text: str) -> str:
+    """The comment-free, import-free text as one space-joined token string: equal for a reformatted copy."""
+    return " ".join(TOKEN.findall(code_body(text)))
+
+
+def shingles(text: str) -> set[int]:
+    """The hashed token SHINGLE-grams of the comment-free, import-free text."""
+    tokens = TOKEN.findall(code_body(text))
+    return {hash(tuple(tokens[i : i + SHINGLE])) for i in range(max(len(tokens) - SHINGLE + 1, 1))}
 
 
 def sha256(text: str) -> str:
