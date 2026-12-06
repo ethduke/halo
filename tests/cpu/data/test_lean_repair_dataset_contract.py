@@ -7,6 +7,7 @@ import pytest
 from scripts.before_training.lean_repair.dataset_contract import (
     EvalIndex,
     Labeller,
+    Upstream,
     record_labels,
     row_labels,
     row_texts,
@@ -127,6 +128,41 @@ def test_an_unsampled_prompt_or_one_matching_the_eval_has_no_pass_rate():
     assert matched["mini_pass"] is None and matched["small_pass"] is None
     # A record without its own error type takes its prompt's.
     assert matched["error_type"] == "tme"
+
+
+def _upstream() -> Upstream:
+    pairs = [
+        {"commit": "aaa", "broken_side_licensed": False, "fixed_author": "fixer", "broken_author": "early"}
+        | {"broken_pr": 1, "broken_pr_created": "2026-11-28T00:00:00Z", "basis": "none"},
+        {"commit": "bbb", "broken_side_licensed": True, "fixed_author": "fixer", "broken_author": "late"},
+    ]
+    credits = [{"problem_id": "oeis-a1", "credit": "prover"}, {"problem_id": "oeis-a2", "credit": None}]
+    mutants = [{"incorrect_proof": "theorem m : 1 = 1 := by simp_arith", "problem_id": "oeis-a1"}]
+    april = [{"fixed_id": "f1", "source": "numina_human"}]
+    return Upstream(pairs, credits, mutants, april)
+
+
+def test_a_pair_whose_broken_pr_predates_the_licence_clause_is_dropped_and_others_stay():
+    upstream = _upstream()
+    assert upstream.unlicensed({"id": "real-rejected_pr/oeis-a1/aaa", "source": "real-rejected_pr"})["broken_pr"] == 1
+    assert upstream.unlicensed({"id": "real-multi_commit/oeis-a1/bbb", "source": "real-multi_commit"}) is None
+    assert upstream.unlicensed({"rejected_commit": "aaa", "source": "rejected_pr"}) is not None
+    # A commit id that only looks alike in another source is no Left to Solve pair.
+    assert upstream.unlicensed({"id": "self-r0/aaa", "source": "self-r0"}) is None
+
+
+def test_left_to_solve_rows_are_credited_to_the_proof_and_pr_accounts_and_others_to_none():
+    upstream = _upstream()
+    real = {"id": "real-rejected_pr/oeis-a1/bbb", "group": "oeis:1"}
+    assert upstream.credits(real, "real", None) == ["prover", "fixer", "late"]
+    assert upstream.credits({"id": "oma-mutant/oeis-a2/tme/x", "group": "oeis:2"}, "mutant", None) == []
+    self_row = {"id": "self-r0/r0-0001#1", "group": "mutant:oeis:1"}
+    assert upstream.credits(self_row, "self", "theorem m : 1 = 1 :=  by simp_arith") == ["prover"]
+    assert (
+        upstream.credits({"id": "april/f1/x", "group": "april:1"}, "april", "theorem m : 1 = 1 := by simp_arith")
+        is None
+    )
+    assert upstream.april_upstream({"id": "april/f1/x", "source": "april"}) == "numina_human"
 
 
 if __name__ == "__main__":
