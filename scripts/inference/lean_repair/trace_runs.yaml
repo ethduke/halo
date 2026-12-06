@@ -58,6 +58,20 @@ runs:
     adapter: checkpoint-69 of sft_self_r2.yaml (LoRA, 717 of the base model's own verified second-round repairs)
     checker: 1b5d3e5d
     strict_passed_within: [68, 92, 107]     # sft_self_r2_results.yaml
+  inkling2-mini-sft7-low:
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: >-
+      checkpoint-102 of sft_self_r2_hard.yaml (LoRA, 1,058 rows: the 717 second-round repairs and 341 first-round
+      answers to rarely solved prompts)
+    checker: 1b5d3e5d
+    strict_passed_within: [67, 89, 104]     # sft_self_r2_hard_results.yaml
+  inkling2-mini-base-low:                   # no adapter, on the tuned runs' path, seeds, token limit and rounds
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    checker: 1b5d3e5d
+    strict_passed_within: [75, 99, 110]     # sft_self_r2_results.yaml, untuned_same_path
+  inkling2-mini-hf-minimal: {entry: inkling2-mini-hf-minimal, checker: 1b5d3e5d}
 # The round-0 self-sampling of the base model on training prompts (sampling_traces.py), under one directory: the run
 # directories with the first four answers (k4) and the follow-up requests (fu), and the files that graded them.
 self_sampling:
@@ -76,3 +90,8 @@ self_sampling:
     checker: 1b5d3e5d
     summary: summary.json                # in the hard-prompt directory
     summary_with_first: consolidated-with-hard/summary.json   # in the sampling directory: both samplings together
+  teacher:                               # one answer of a larger model to each of the same prompts
+    entry: inkling2-small-hf-low
+    parts: {pilot: items.jsonl, full: full.items.jsonl}   # each tag's requests and generations, and its items file
+    verdicts: all.verdicts.jsonl
+    checker: 1b5d3e5d

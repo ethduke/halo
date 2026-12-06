@@ -1,10 +1,11 @@
-"""Build the self-sampling configs of the Lean proof-repair trace dataset: one Parquet row per answer the base model
-gave to a training prompt in the round-0 rejection sampling (first-round answers, second-round repairs and the later
-resampling of rarely solved prompts, passes and fails), with the conversation sent and the checker's verdict, plus
-the prompts' items. It reads the sampling run directories and writes outside the repository.
+"""Build the self-sampling configs of the Lean proof-repair trace dataset: one Parquet row per answer to a training
+prompt in the round-0 rejection sampling (the base model's first-round answers, its second-round repairs, the later
+resampling of rarely solved prompts and a larger model's answers to the same prompts, passes and fails), with the
+conversation sent and the checker's verdict, plus the prompts' items. It reads the sampling run directories and
+writes outside the repository.
 
-    python sampling_traces.py --sampling <round0 dir> --hard <hard-prompt dir> --config base_rate.yaml \\
-        --runs trace_runs.yaml --out <dir>
+    python sampling_traces.py --sampling <round0 dir> --hard <hard-prompt dir> --teacher <teacher dir> \\
+        --teacher-results small_teacher_pilot_results.yaml --config base_rate.yaml --runs trace_runs.yaml --out <dir>
 """
 
 import argparse
@@ -69,11 +70,13 @@ def is_gradable(generation: dict, verdict: dict | None, ungradable_checks: set[s
     return verdict is not None and not any(f["check"] in ungradable_checks for f in verdict["failures"])
 
 
-def answer_row(generation: dict, messages: list[dict], verdict: dict | None, item: dict, launch: dict) -> dict:
+def answer_row(
+    generation: dict, messages: list[dict], verdict: dict | None, item: dict, ungradable_checks: set[str]
+) -> dict:
     """The columns of one answer that its generation, request, verdict and item give."""
     answer_id = generation["id"]
     second = answer_id.endswith(ROUND2_SUFFIX)
-    graded = is_gradable(generation, verdict, set(launch["ungradable_checks"]))
+    graded = is_gradable(generation, verdict, ungradable_checks)
     readable = verdict is not None and not is_malformed(generation)
     passed = graded and readable and bool(verdict["strict_pass"]) and not verdict.get("cut_off")
     paper = graded and readable and bool(verdict["paper_pass"])
@@ -102,9 +105,9 @@ def answer_row(generation: dict, messages: list[dict], verdict: dict | None, ite
     }
 
 
-def served_by(config: dict, launch: dict) -> dict:
+def served_by(config: dict, entry_key: str) -> dict:
     """The columns every answer shares: the model, its route and the sampling settings."""
-    entry = config["models"][launch["entry"]]
+    entry = config["models"][entry_key]
     model, _, provider = entry["model"].partition(":")
     return {
         "model": model,
@@ -117,7 +120,8 @@ def served_by(config: dict, launch: dict) -> dict:
 
 def answer_rows(sampling: Path, config: dict, launch: dict) -> list[dict]:
     """One row per answer of the sampling runs; raises if an answer has no stored request or item."""
-    fixed = served_by(config, launch)
+    fixed = served_by(config, launch["entry"])
+    ungradable = set(launch["ungradable_checks"])
     regraded = {v["id"] for v in read_jsonl(sampling / launch["regrade_file"])}
     followup_verdicts = {v["id"]: v for v in read_jsonl(sampling / launch["followup_verdicts"])}
     rows = []
@@ -130,7 +134,7 @@ def answer_rows(sampling: Path, config: dict, launch: dict) -> list[dict]:
             for generation in read_jsonl(run / f"{tag}.generations.jsonl"):
                 answer_id = generation["id"]
                 item = items[answer_id.split("#")[0]]
-                row = answer_row(generation, requests[answer_id], verdicts.get(answer_id), item, launch)
+                row = answer_row(generation, requests[answer_id], verdicts.get(answer_id), item, ungradable)
                 checker = launch["first_round_checker"] if tag == "k4" else launch["followup_checker"]
                 rows.append(
                     {
@@ -146,7 +150,8 @@ def answer_rows(sampling: Path, config: dict, launch: dict) -> list[dict]:
 
 def hard_rows(directory: Path, config: dict, launch: dict) -> list[dict]:
     """One row per answer of the later first-round sampling of the rarely solved prompts, as `answer_rows` gives."""
-    fixed = served_by(config, launch)
+    fixed = served_by(config, launch["entry"])
+    ungradable = set(launch["ungradable_checks"])
     hard = launch["hard"]
     items = {r["id"]: r for r in read_jsonl(directory / "items.jsonl")}
     rows = []
@@ -156,11 +161,54 @@ def hard_rows(directory: Path, config: dict, launch: dict) -> list[dict]:
         for generation in read_jsonl(directory / f"{tag}.generations.jsonl"):
             answer_id = generation["id"]
             item = items[answer_id.split("#")[0]]
-            row = answer_row(generation, requests[answer_id], verdicts.get(answer_id), item, launch)
+            row = answer_row(generation, requests[answer_id], verdicts.get(answer_id), item, ungradable)
             rows.append(
                 {**fixed, **row, "sampling_run": f"hard-{tag}", "stage": "hard_resample", "checker": hard["checker"]}
             )
     return rows
+
+
+def teacher_rows(directory: Path, config: dict, launch: dict) -> list[dict]:
+    """One row per answer of the teacher model to the sampling's prompts, one answer a prompt, as `answer_rows` gives."""
+    teacher = launch["teacher"]
+    fixed = served_by(config, teacher["entry"])
+    ungradable = set(launch["ungradable_checks"])
+    verdicts = {v["id"]: v for v in read_jsonl(directory / teacher["verdicts"])}
+    rows = []
+    for tag, items_file in teacher["parts"].items():
+        items = {r["id"]: r for r in read_jsonl(directory / items_file)}
+        requests = {r["id"]: r["messages"] for r in read_jsonl(directory / f"{tag}.requests.jsonl")}
+        for generation in read_jsonl(directory / f"{tag}.generations.jsonl"):
+            answer_id = generation["id"]
+            item = items[answer_id.split("#")[0]]
+            row = answer_row(generation, requests[answer_id], verdicts.get(answer_id), item, ungradable)
+            rows.append(
+                {
+                    **fixed,
+                    **row,
+                    "sampling_run": f"teacher-{tag}",
+                    "stage": "teacher_first",
+                    "checker": teacher["checker"],
+                }
+            )
+    return rows
+
+
+def summarize_teacher(rows: list[dict]) -> dict:
+    """The counts of the teacher rows under the keys of that sampling's results file."""
+    pilot = [r for r in rows if r["sampling_run"] == "teacher-pilot"]
+    return {
+        "small_low": {
+            "strict_pass": sum(bool(r["strict_pass"]) for r in pilot),
+            "stopped_at_token_limit": sum(r["finish_reason"] == "length" for r in pilot),
+        },
+        "full_set": {
+            "prompts": len({r["item_id"] for r in rows}),
+            "finished_and_graded": sum(r["checked"] for r in rows),
+            "stopped_at_token_limit": sum(r["finish_reason"] == "length" for r in rows),
+            "strict_pass": sum(bool(r["strict_pass"]) for r in rows),
+        },
+    }
 
 
 def summarize_hard(rows: list[dict], directory: Path, token_cap: int) -> dict:
@@ -239,6 +287,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--sampling", type=Path, required=True, help="directory holding the sampling run directories")
     parser.add_argument("--hard", type=Path, required=True, help="directory of the hard-prompt sampling")
+    parser.add_argument("--teacher", type=Path, required=True, help="directory of the teacher model's sampling")
+    parser.add_argument("--teacher-results", type=Path, required=True, help="results file the teacher rows reproduce")
     parser.add_argument("--config", type=Path, required=True, help="base_rate.yaml the answers were generated with")
     parser.add_argument("--runs", type=Path, required=True, help="trace_runs.yaml, for its self_sampling section")
     parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
@@ -255,12 +305,16 @@ def main() -> None:
     verify_against_summary(hard_counts, json.loads((args.hard / launch["hard"]["summary"]).read_text()))
     both = summarize(rows + hard, launch["token_cap"])
     verify_against_summary(both, json.loads((args.sampling / launch["hard"]["summary_with_first"]).read_text()))
-    stats: dict = {"summary": counts, "hard_summary": hard_counts, "summary_with_hard": both, "rows": {}}
-    stats["file_bytes"] = {}
+    teacher = teacher_rows(args.teacher, config, launch)
+    teacher_counts = summarize_teacher(teacher)
+    verify_against_summary(teacher_counts, yaml.safe_load(args.teacher_results.read_text()))
+    stats: dict = {"summary": counts, "hard_summary": hard_counts, "summary_with_hard": both}
+    stats |= {"teacher_summary": teacher_counts, "rows": {}, "file_bytes": {}}
     splits = {
         "first_round": [r for r in rows if r["round"] == 1],
         "second_round": [r for r in rows if r["round"] == 2],
         "hard_first_round": hard,
+        "teacher_first_round": teacher,
     }
     for split, answers in splits.items():
         write_parquet(args.out / "self_sampling" / f"{split}.parquet", answers, SAMPLING_SCHEMA)
