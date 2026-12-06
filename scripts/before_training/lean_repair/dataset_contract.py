@@ -1,23 +1,28 @@
-"""Apply the dataset contract to Lean repair SFT row sets and their source pools: provenance on every row, and every
-row that matches an eval item removed.
+"""Apply the dataset contract to Lean repair SFT row sets and their source pools: provenance, credit and labels on
+every row, and every row that matches an eval item or carries an unlicensed broken proof removed.
 
 A row is matched against every eval text: the 194 APRIL scoring items (the 64 dev items among them, tagged apart),
 reservoir_v0, the OMA eval slices and every open-math-agents file of the held-out groups (settled conjectures among
 them). It is a hit when its group is held out, when a Lean block's normalised text equals an eval proof, when a
 declared statement (binders and type, name ignored) equals or nearly equals an APRIL or reservoir_v0 target's
-(STATEMENT_SIMILARITY), or when one eval text holds at least
-`--containment` of the row's 5-gram shingles, or the row holds that share of an eval text's (shingles common to more
-than 5% of eval texts ignored, texts under `--min-shingles` skipped). Filtered copies, the hits and a report go to
-`--out`, with `split_manifest.json`; inputs are never written, and a kept row in an eval group or repo raises.
+(STATEMENT_SIMILARITY), or when one eval text holds at least `--containment` of the row's 5-gram shingles, or the row
+holds that share of an eval text's (shingles common to more than 5% of eval texts ignored, texts under
+`--min-shingles` skipped). A Left to Solve pair whose broken proof no licence covers (`--pr-licence`) is a `licence`
+hit. Filtered copies, the hits, per-pool labels and a report go to `--out`, with `split_manifest.json`; inputs are
+never written, and a kept row in an eval group or repo raises.
 
     python scripts/before_training/lean_repair/dataset_contract.py --out <dir> --provenance <provenance.json> \
-        --row-sets <name>=<sft_rows.jsonl>... --pools <name>=<file.jsonl>... \
-        --april-items <items.jsonl> --dev-ids <ids.txt> --reservoir <eval.jsonl.gz> --oma-eval <eval.jsonl.gz>... \
-        --oma <checkout> --heldout-ids <heldout_ids.jsonl> --settled-groups <file> --heldout-groups <file>... \\
-        --heldout-repos <file>...
+        --axiom-broken <axiom_port_broken.jsonl> --row-sets <name>=<sft_rows.jsonl>... \
+        --pools <name>=<family>:<file.jsonl>... --tokenizer <dir> --round0-items <items.jsonl>... \
+        --round0-pass-counts <item_pass_counts.jsonl> --small-verdicts <verdicts.jsonl>... \
+        --pr-licence <lts_pr_licence.jsonl> --credits <oma_credits.jsonl> --mutant-records <kept.jsonl> \
+        --april-records <kept.jsonl> --april-items <items.jsonl> --dev-ids <ids.txt> --reservoir <eval.jsonl.gz> \
+        --oma-eval <eval.jsonl.gz>... --oma <checkout> --heldout-ids <heldout_ids.jsonl> --settled-groups <file> \
+        --heldout-groups <file>... --heldout-repos <file>...
 
 `--provenance` maps each row `source` to its family, checker, statement and axiom checks, and each family to its
-licence; an AxiomMath row takes the licence its broken record names (`--axiom-broken`).
+licence; an AxiomMath row takes the licence its broken record names (`--axiom-broken`), an APRIL row names the dataset
+its proof came from, and a Left to Solve-derived row the accounts its proof is credited to (`oma_credits.py`).
 """
 
 import argparse
@@ -193,11 +198,65 @@ def load_eval(args: argparse.Namespace) -> list[tuple[str, frozenset[str], str, 
     return texts
 
 
-def provenance(row: dict, table: dict, axiom_licences: dict) -> dict:
-    """The contract fields of one row, from its source's entry in the provenance table."""
+class Upstream:
+    """What a row owes its upstream sources beyond the family licence: whether a Left to Solve pair's broken proof
+    carries a licence grant, the GitHub accounts a Left to Solve proof is credited to, and the dataset an APRIL row's
+    proof came from."""
+
+    def __init__(self, pr_licence: list[dict], credits: list[dict], mutants: list[dict], april: list[dict]):
+        self.pr = {r["commit"]: r for r in pr_licence}
+        self.credit = {r["problem_id"]: r["credit"] for r in credits}
+        self.mutant_problem = {oma_corpus.sha256(normalise(r["incorrect_proof"])): r["problem_id"] for r in mutants}
+        self.april_source = {r["fixed_id"]: r["source"] for r in april}
+
+    def unlicensed(self, row: dict) -> dict | None:
+        """The PR record of a Left to Solve pair whose broken proof no licence covers, else None."""
+        commit = row.get("rejected_commit") or (row["id"].rsplit("/", 1)[-1] if "id" in row else None)
+        record = (
+            self.pr.get(commit)
+            if str(row.get("source", "")).startswith(("real", "rejected_pr", "multi_commit"))
+            else None
+        )
+        return record if record and not record["broken_side_licensed"] else None
+
+    def credits(self, row: dict, family: str, broken: str | None) -> list[str] | None:
+        """The accounts a Left to Solve-derived row is credited to: its proof's, then a real pair's PR authors; None
+        for a row from no Left to Solve proof."""
+        if family == "mutant":
+            handles = [self.credit.get(row["id"].split("/")[1])]
+        elif family == "real":
+            record = self.pr.get(row["id"].rsplit("/", 1)[-1], {})
+            handles = [
+                self.credit.get(row["id"].split("/")[1]),
+                record.get("fixed_author"),
+                record.get("broken_author"),
+            ]
+        elif row["group"].startswith(("april:", "axiom-port:")) or broken is None:
+            return None
+        else:
+            problem = self.mutant_problem.get(oma_corpus.sha256(normalise(broken)))
+            if problem is None:
+                return None
+            handles = [self.credit.get(problem)]
+        return list(dict.fromkeys(h for h in handles if h))
+
+    def april_upstream(self, row: dict) -> str | None:
+        return self.april_source.get(row["id"].split("/")[1]) if row["source"] == "april" else None
+
+
+def provenance(row: dict, table: dict, axiom_licences: dict, upstream: Upstream) -> dict:
+    """The contract fields of one row, from its source's entry in the provenance table and its upstream records."""
     source = table["sources"][row["source"]]
     family = source["family"]
     repo = row["group"].removeprefix("axiom-port:") if family == "axiommath" else source.get("repo")
+    broken = LEAN_BLOCK.findall(row["messages"][1]["content"])
+    extra = {}
+    if (credit := upstream.credits(row, family, broken[0] if broken else None)) is not None:
+        extra["credit"] = credit
+    if (dataset := upstream.april_upstream(row)) is not None:
+        extra["upstream"] = {"dataset": dataset, **table["april_upstreams"][dataset]}
+        if row["slice"] in table["april_mutation_model"]["slices"]:
+            extra["mutation_model"] = table["april_mutation_model"]["model"]
     return {
         "lean": table["lean"],
         "mathlib": table["mathlib"],
@@ -208,6 +267,7 @@ def provenance(row: dict, table: dict, axiom_licences: dict) -> dict:
         "licence": axiom_licences.get(repo) if family == "axiommath" else table["licences"][family],
         "repo": repo,
         "group": eval_group(row["group"]),
+        **extra,
     }
 
 
@@ -350,6 +410,10 @@ def main() -> None:
     parser.add_argument("--round0-items", type=Path, nargs="+", required=True, help="the sampled training prompts")
     parser.add_argument("--round0-pass-counts", type=Path, required=True, help="consolidate's item_pass_counts.jsonl")
     parser.add_argument("--small-verdicts", type=Path, nargs="*", default=[], help="Inkling-2-Small verdict files")
+    parser.add_argument("--pr-licence", type=Path, required=True, help="each Left to Solve pair's licence verdict")
+    parser.add_argument("--credits", type=Path, required=True, help="oma_credits.py output")
+    parser.add_argument("--mutant-records", type=Path, required=True, help="the mutants' kept records")
+    parser.add_argument("--april-records", type=Path, required=True, help="the APRIL recheck's kept records")
     parser.add_argument("--april-items", type=Path, required=True)
     parser.add_argument("--dev-ids", type=Path, required=True)
     parser.add_argument("--reservoir", type=Path, required=True)
@@ -365,6 +429,10 @@ def main() -> None:
 
     table = json.loads(args.provenance.read_text())
     axiom_licences = {r["repo"]: r["licence"] for r in map(json.loads, args.axiom_broken.open())}
+    upstream = Upstream(
+        *([json.loads(line) for line in path.open()] for path in (args.pr_licence, args.credits)),
+        *([json.loads(line) for line in path.open()] for path in (args.mutant_records, args.april_records)),
+    )
     held_groups = load_group_lists(args.heldout_groups)
     texts = load_eval(args)
     index = EvalIndex(texts, args.min_shingles)
@@ -391,6 +459,9 @@ def main() -> None:
             reasons.append("near_eval_in_row")
         if found["row_in_eval"][0] >= args.containment:
             reasons.append("near_row_in_eval")
+        unlicensed = upstream.unlicensed(row)
+        if unlicensed:
+            reasons.append("licence")
         hit_ids = found["exact"] + found["statement"]
         hit_ids += [i for share, i in (found["eval_in_row"], found["row_in_eval"]) if share >= args.containment]
         return {
@@ -401,6 +472,11 @@ def main() -> None:
             "eval_in_row": round(found["eval_in_row"][0], 3),
             "row_in_eval": round(found["row_in_eval"][0], 3),
             "nearest": index.labels[found["eval_in_row"][1]] if found["eval_in_row"][1] is not None else None,
+            **(
+                {"licence": {k: unlicensed[k] for k in ("broken_pr", "broken_pr_created", "basis")}}
+                if unlicensed
+                else {}
+            ),
         }
 
     excluded = {item["id"] for item in round0_items if verdict(item)["reasons"]}
@@ -436,7 +512,7 @@ def main() -> None:
                 by_set.update(v["eval_sets"])
                 continue
             after[row["source"]] += 1
-            contract = provenance(row, table, axiom_licences)
+            contract = provenance(row, table, axiom_licences, upstream)
             labels = {**row.get("labels", {}), **row_labels(row, contract["source"], labeller)}
             all_row_labels[row["id"]] = labels
             kept.append({**row, "provenance": contract, "labels": labels})

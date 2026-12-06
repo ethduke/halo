@@ -86,11 +86,39 @@
   }
  },
  "licences": {
-  "mutant": "Apache-2.0 (Left to Solve Lean files, NOTICE) [m]",
-  "april": "Apache-2.0 (APRIL card; correct proofs from Herald, Lean Workbook, NuminaMath-LEAN, all Apache-2.0) [m]; line/multi-line mutations written by an unnamed DeepSeek model [u]",
-  "real": "Apache-2.0 by Left to Solve CONTRIBUTING clause (2026-11-29) [m]; rejected-PR text from before the clause [u]",
+  "mutant": "Apache-2.0 (Left to Solve NOTICE: every Lean file in proofs/, reductions/, statements/) [m]; credited per proof",
+  "april": "Apache-2.0 (APRIL card) [m]; see each row's upstream for the proof's dataset and mutation_model for lme/mlme mutations",
+  "real": "Apache-2.0: broken side by Left to Solve's CONTRIBUTING clause (PR opened after 2026-11-29 08:22 UTC, commit bdd399ae) [m]; fixed side merged, by CONTRIBUTING or NOTICE 'Earlier contributions' (removal on request) [m]; pairs whose broken PR predates the clause are dropped",
   "self": "Apache-2.0 (Inkling-2-Mini outputs, model card) [m]; prompt keeps its source's licence",
   "teacher": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; prompt keeps its source's licence",
   "small-repair": "Apache-2.0 (Inkling-2-Small outputs, model card) [m]; the failed attempt is Inkling-2-Mini's (Apache-2.0); prompt keeps its source's licence"
- }
+ },
+ "april_upstreams": {
+  "herald": {
+   "source_dataset": "FrenzyMath/Herald_proofs",
+   "licence": "Apache-2.0 [m]"
+  },
+  "workbook": {
+   "source_dataset": "internlm/Lean-Workbook",
+   "licence": "Apache-2.0 [m]"
+  },
+  "numina_human": {
+   "source_dataset": "AI-MO/NuminaMath-LEAN",
+   "licence": "unknown [u]: flagged for the user, rows kept"
+  },
+  "numina_auto": {
+   "source_dataset": "AI-MO/NuminaMath-LEAN",
+   "licence": "unknown [u]: flagged for the user, rows kept"
+  }
+ },
+ "april_mutation_model": {
+  "slices": [
+   "lme",
+   "mlme"
+  ],
+  "model": "DeepSeek-V3-0324 (weights MIT [m]; DeepSeek terms §4.2 allow training other models on outputs and assign output rights to the user [m])"
+ },
+ "flags": [
+  "NuminaMath-LEAN licence unknown [u]: APRIL rows with upstream numina_human or numina_auto are kept and flagged"
+ ]
 }
