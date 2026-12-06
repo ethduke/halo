@@ -16,16 +16,13 @@ import collections
 import gzip
 import json
 import random
-import re
 import subprocess
 from pathlib import Path
 
 import oma_corpus
 import problem_ids
+from oma_corpus import COMMON_SHARE, SHINGLE, normalise, shingles
 
-TOKEN = re.compile(r"[\w'.!?]+|[^\s\w]")
-SHINGLE = 5
-COMMON_SHARE = 0.05
 SCHEMA = (
     "incorrect_proof",
     "correct_proof",
@@ -51,15 +48,6 @@ SCHEMA = (
     "error_count",
     "check_seconds",
 )
-
-
-def normalise(text: str) -> str:
-    return " ".join(TOKEN.findall(oma_corpus.code_body(text)))
-
-
-def shingles(text: str) -> set[int]:
-    tokens = TOKEN.findall(oma_corpus.code_body(text))
-    return {hash(tuple(tokens[i : i + SHINGLE])) for i in range(max(len(tokens) - SHINGLE + 1, 1))}
 
 
 def statement_text(oma_dir: Path, fc_dir: Path, catalog: problem_ids.Catalog, problem_id: str) -> str:
