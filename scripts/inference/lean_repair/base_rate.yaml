@@ -56,3 +56,19 @@ models:
     api_secret: inference-api
     concurrency: 16
     request: {reasoning_effort: low}
+  # The same route at "minimal" (0.1).
+  inkling2-mini-hf-minimal:
+    model: thinkingmachines/Inkling-2-Mini:deepinfra
+    server: api
+    base_url: https://router.huggingface.co/v1
+    api_secret: inference-api
+    concurrency: 16
+    request: {reasoning_effort: minimal}
+  # Inkling 2 Small on the same router at "low", as a candidate teacher for Mini.
+  inkling2-small-hf-low:
+    model: thinkingmachines/Inkling-2-Small:primeintellect
+    server: api
+    base_url: https://router.huggingface.co/v1
+    api_secret: inference-api
+    concurrency: 16
+    request: {reasoning_effort: low}
