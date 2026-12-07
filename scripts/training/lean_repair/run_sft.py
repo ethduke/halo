@@ -21,7 +21,9 @@ SFT_SCRIPT = "scripts/training/sft.py"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--settings", type=Path, required=True, help="YAML with `overrides`, optional `recipe`, `script`")
+    parser.add_argument(
+        "--settings", type=Path, required=True, help="YAML with `overrides`, optional `recipe`, `script`"
+    )
     parser.add_argument("--output", type=Path, required=True, help="directory for the config, checkpoint and result")
     args = parser.parse_args()
 

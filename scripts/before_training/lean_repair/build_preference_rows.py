@@ -177,7 +177,9 @@ def summarize(rows: list[dict], skipped: collections.Counter, dropped_heldout: i
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--consolidated", type=Path, required=True, help="output directory of self_sampling consolidate")
+    parser.add_argument(
+        "--consolidated", type=Path, required=True, help="output directory of self_sampling consolidate"
+    )
     parser.add_argument("--items", type=Path, nargs="+", required=True, help="items.jsonl of every sampling run")
     parser.add_argument("--generations", type=Path, nargs="+", required=True, help="first-round and top-up answers")
     parser.add_argument("--tokenizer", required=True, help="Mini's tokenizer, to validate the effort level")

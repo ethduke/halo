@@ -22,7 +22,6 @@ from scripts.before_training.lean_repair.build_preference_rows import TEACHER_SO
 from scripts.before_training.lean_repair.build_sft_rows import (
     LENGTH_QUANTILES,
     SELF_SOURCE,
-    SPECIAL_TOKEN,
     RepairChain,
     apply_efforts,
     drop_heldout_statements,
@@ -37,6 +36,7 @@ from scripts.before_training.lean_repair.build_sft_rows import (
     validate_efforts,
 )
 from scripts.inference.lean_repair.repair_rounds import read_jsonl, write_jsonl
+
 
 def pick_reply(
     mini: list[dict], pass_rate: float, teacher: dict | None, max_tokens: int, weak_pass_rate: float
@@ -62,7 +62,9 @@ def _chain(item: dict, source: str, reply: dict) -> RepairChain:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--consolidated", type=Path, required=True, help="output directory of self_sampling consolidate")
+    parser.add_argument(
+        "--consolidated", type=Path, required=True, help="output directory of self_sampling consolidate"
+    )
     parser.add_argument("--items", type=Path, nargs="+", required=True, help="items.jsonl of every sampling run")
     parser.add_argument("--generations", type=Path, nargs="+", required=True, help="Mini's first-round answers")
     parser.add_argument("--teacher-generations", type=Path, nargs="+", required=True, help="Small's answers")
@@ -115,9 +117,7 @@ def main() -> None:
         return {f"p{round(q * 100)}": quantile(values, q) for q in LENGTH_QUANTILES} if values else {}
 
     summary = {
-        "settings": {
-            k: getattr(args, k) for k in ("effort", "max_answer_tokens", "weak_pass_rate", "max_length")
-        }
+        "settings": {k: getattr(args, k) for k in ("effort", "max_answer_tokens", "weak_pass_rate", "max_length")}
         | {
             "consolidated": str(args.consolidated),
             "heldout_groups": [str(p) for p in args.heldout_groups],
