@@ -36,6 +36,7 @@ overrides:
   logging_steps: 1
   eval_strategy: steps
   eval_steps: 10
+  generate_eval_examples: false   # on by default: 50 sampled answers per eval, about 50 minutes each
   save_strategy: steps
   save_steps: 25
   save_only_model: true
