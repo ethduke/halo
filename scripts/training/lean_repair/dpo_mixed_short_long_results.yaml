@@ -1,0 +1,32 @@
+# Measured 2026-12-06: hf_job.sh with dpo_mixed_short_long.yaml on one Hugging Face Jobs H200 (Halo 1.3.0's hopper
+# image), then checkpoint-75 answering the first 64 provisional APRIL items once, through generate_transformers.py on
+# the same flavor, checked by the strict rule at 1b5d3e5d of lean-checker.
+pairs:                            # build_preference_rows.py; without --teacher-* it rebuilds v1's 389 pairs exactly
+  total: 593
+  chosen_by_source: {self-r0: 389, small-r0: 204}
+  chosen_tokens: {p50: 2174, p90: 2846}
+  rejected_tokens: {p50: 6854, p90: 13089}
+  rejected_passed: 301
+training:
+  steps: 75                       # one pass, 8 pairs per step
+  train_seconds: 3677.9           # about 49 s per step after the first
+  peak_gpu_memory_mib: 141944     # of the H200's 143,771
+  loss: {first: 0.6931, last_3: [0.0, 0.0, 0.0]}
+  last_3_rewards: {accuracies: [1.0, 1.0, 1.0], margins: [44.6, 36.4, 48.3]}   # the pairs fully separate, as in v1
+# Round 1 only, reasoning_effort low, at most 4,096 new tokens, the requests and seeds of the untuned and DPO v1 scores.
+gate_64:
+  checkpoint: checkpoint-75
+  strict_passes: 32
+  cut_at_4096: 5
+  completion_tokens: {median: 1446.5, mean: 1763}
+  answers_with_reasoning: 64
+  passes_on_items_untuned_never_solved_in_3_rounds: 3/23
+  generate_seconds: 1890.8        # two batches of 32, after 343 s of loading
+  same_items:
+    untuned: {strict_passes: 28, cut_at_4096: 17, median: 2510.5}
+    dpo_short_long: {strict_passes: 31, cut_at_4096: 4, median: 1681}
+    sft_teacher_mix: {strict_passes: 23, cut_at_4096: 15, median: 2169.5}
+  against_untuned: {both_pass: 25, this_only: 7, untuned_only: 3}
+  against_dpo_short_long: {both_pass: 25, this_only: 7, dpo_only: 6}
+  verdict: pass                   # more passes than untuned, and the cut count stays near DPO v1's
+hf_jobs_seconds: {train: 3683, gate: 2258}   # about $8.25 at $5 per H200 hour
