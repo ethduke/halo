@@ -10,8 +10,8 @@ is read-only; the rows and a summary go to `--out`.
 `--matched` builds correctness pairs instead: up to `--max-pairs-per-item` disjoint pairs per item of one of Mini's
 reasoned passes against one of its finished, Lean-rejected answers, both within `--max-chosen-tokens` (and, with
 `--max-total-tokens`, prompt plus answer within it), the longer at most `--max-length-ratio` times the shorter, matched
-in a seeded random order so that length does not separate the sides. `--eval-share` of the item groups go to
-`eval_pairs.jsonl` (one pair per item), and `--length-pairs` adds an earlier short-vs-long file's pairs whose rejected
+in a seeded random order so that length does not separate the sides. In either mode `--eval-share` of the item groups go to
+`eval_pairs.jsonl` (one pair per item); `--length-pairs` adds an earlier short-vs-long file's pairs whose rejected
 answer failed, outside those groups.
 
     python -m scripts.before_training.lean_repair.build_preference_rows --consolidated <dir> \
@@ -305,20 +305,18 @@ def main() -> None:
     kept_ids = {chain.id for chain in kept}
     rows = [row for row, sides in candidates if all(chain.id in kept_ids for chain in sides)]
     dropped_heldout = len(candidates) - len(rows)
-    eval_rows = []
-    if args.matched:
-        held = {row["group"] for row in rows if is_eval_group(row["group"], args.eval_share)}
-        seen = set()
-        for row in rows:
-            if row["group"] in held and row["item_id"] not in seen:
-                seen.add(row["item_id"])
-                eval_rows.append(row)
-        rows = [row for row in rows if row["group"] not in held]
-        if args.length_pairs:
-            # The earlier file passed the same held-out filters; only its groups held out here must go.
-            rows += [
-                row for row in read_jsonl(args.length_pairs) if not row["rejected_passed"] and row["group"] not in held
-            ]
+    held = {row["group"] for row in rows if is_eval_group(row["group"], args.eval_share)}
+    eval_rows, seen = [], set()
+    for row in rows:
+        if row["group"] in held and row["item_id"] not in seen:
+            seen.add(row["item_id"])
+            eval_rows.append(row)
+    rows = [row for row in rows if row["group"] not in held]
+    if args.matched and args.length_pairs:
+        # The earlier file passed the same held-out filters; only its groups held out here must go.
+        rows += [
+            row for row in read_jsonl(args.length_pairs) if not row["rejected_passed"] and row["group"] not in held
+        ]
 
     settings = {
         k: getattr(args, k)
@@ -342,8 +340,8 @@ def main() -> None:
         "teacher_generations": [str(p) for p in args.teacher_generations],
     }
     summary = summarize(rows, skipped, dropped_heldout, settings)
+    summary["eval_pairs"] = len(eval_rows)
     if args.matched:
-        summary["eval_pairs"] = len(eval_rows)
         summary["pairs_by_id_prefix"] = dict(collections.Counter(r["id"].partition("/")[0] for r in rows))
     args.out.mkdir(parents=True, exist_ok=True)
     write_jsonl(args.out / "pairs.jsonl", rows)
