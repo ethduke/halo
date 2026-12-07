@@ -1,0 +1,21 @@
+# Measured 2026-12-07: hf_job.sh with dpo_matched_correctness.yaml on one Hugging Face Jobs H200 (Halo 1.3.0's hopper
+# image). Stopped at step 50 of 162 by a rule set before launch: held-out pair accuracy must pass 0.60, or rise 0.05
+# over its step-10 value, by step 50. It stayed at chance.
+pairs:                            # build_preference_rows.py --matched (see the recipe's header)
+  train: 1296                     # 1,027 matched + 269 short-vs-long whose rejected answer failed
+  eval: 58                        # one matched pair per item, 10% of item groups held out
+  matched_tokens: {chosen_p50: 2295, rejected_p50: 2328, chosen_longer_share: 0.49}
+training:
+  steps_run: 50                   # about 28-33 s per step, eval about 83 s
+  checkpoints: [checkpoint-25, checkpoint-50]
+held_out_eval:                    # rewards/accuracies and margins on the 58 eval pairs, by step
+  10: {accuracy: 0.483, margin: 0.065, chosen: -1.08}
+  20: {accuracy: 0.517, margin: 0.062, chosen: -2.61}
+  30: {accuracy: 0.500, margin: 0.010, chosen: -2.21}
+  40: {accuracy: 0.500, margin: -0.023, chosen: -1.86}
+  50: {accuracy: 0.483, margin: -0.025, chosen: -1.72}
+train_batches:                    # rewards/accuracies of single steps of 8; mixed with the easy length pairs
+  accuracy_at: {10: 0.75, 20: 0.75, 30: 0.375, 40: 0.625, 50: 0.25}
+verdict: stopped                  # no pass-vs-fail discrimination transfers to held-out items after 400 pairs
+hf_jobs_minutes: {first_launch_cancelled: 25, this_run: 35}   # about $5 at $5 per H200 hour; the first launch
+                                  # generated 50 eval examples per eval (generate_eval_examples defaults to true)
