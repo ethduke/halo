@@ -8,8 +8,8 @@
 #   bash scripts/inference/lean_repair/eval_command.sh --seed 1 [--adapter <dir or Hub id>] [--rounds 1] \
 #       [--items <items.jsonl>] [--out <dir>]
 #
-# LEAN_ROOT (default /tmp/lean-repair-eval/lean) is reused when it already holds the install; BATCH_SIZE (default 16)
-# is round 1's batch and REPAIR_BATCH_SIZE (default 8) the later rounds', whose prompts carry earlier attempts; CHECK_WORKERS (default 8, each REPL capped at 24 GB) bound GPU and host memory.
+# LEAN_ROOT (default /tmp/lean-repair-eval/lean) is reused when it already holds the install; BATCH_SIZE (default 32)
+# is round 1's batch, halved each later round down to 8, since repair prompts carry earlier attempts; CHECK_WORKERS (default 8, each REPL capped at 24 GB) bound GPU and host memory.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -69,7 +69,7 @@ for k, start in enumerate(range(0, len(reqs), size)):
 print(n)
 PY
 )
-  batch=${BATCH_SIZE:-16}; [ "$round" -gt 1 ] && batch=${REPAIR_BATCH_SIZE:-8}
+  batch=$(( ${BATCH_SIZE:-32} >> (round - 1) )); [ "$batch" -lt 8 ] && batch=8
   pids=()
   for k in $(seq 0 $((shards - 1))); do
     CUDA_VISIBLE_DEVICES=$k python "$here/generate_transformers.py" --requests "$out/round$round.shard$k.requests.jsonl" \
