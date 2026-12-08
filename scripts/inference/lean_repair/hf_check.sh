@@ -7,7 +7,7 @@
 #
 # The profile defaults to v4.22.0-rc4, as modal_check.py. HF_FLAVOR picks the hardware (default cpu-performance:
 # 32 vCPU, 256 GB), WORKERS the parallel REPLs (default 8, each capped at 24 GB as in modal_check.py), JOB_HOURS
-# the timeout (default 2). The call blocks until the job ends and fails unless every row has a verdict.
+# the timeout (default 2), CHECK_ARGS extra check_proofs.py arguments (e.g. --reference_field correct_proof). The call blocks until the job ends and fails unless every row has a verdict.
 set -euo pipefail
 job=${1:?job name} input=${2:?check_input.jsonl} output=${3:?verdicts.jsonl} profile=${4:-v4.22.0-rc4}
 [[ $job =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "job name: lowercase letters, digits and dashes" >&2; exit 2; }
@@ -31,7 +31,7 @@ cp -R $root/checker /checker && cd /checker && mkdir -p $root/out
 python scripts/environments/lean/setup_toolchain.py --root /lean --profile $profile
 python scripts/environments/lean/check_proofs.py --root /lean --profile $profile --input $root/input.jsonl \
   --output /tmp/verdicts.jsonl --candidate_field response --id_field id --workers $workers --memory_limit_mb 24000 \
-  --memory_budget_mb $((workers * 24000)) --max_commands_per_repl 24
+  --memory_budget_mb $((workers * 24000)) --max_commands_per_repl 24 ${CHECK_ARGS:-}
 cp /tmp/verdicts.jsonl $root/out/verdicts.jsonl"
 id=$(hf jobs run --detach --name "$job" --flavor "${HF_FLAVOR:-cpu-performance}" --timeout "${JOB_HOURS:-2}h" \
   -v "hf://buckets/$bucket:/mnt/halo" python:3.12-slim -- bash -c "$run" | sed -n 's/^id=\([^ ]*\).*/\1/p; s/^Job started with ID: *//p' | head -1)
