@@ -9,7 +9,7 @@
 #       [--items <items.jsonl>] [--out <dir>]
 #
 # LEAN_ROOT (default /tmp/lean-repair-eval/lean) is reused when it already holds the install; BATCH_SIZE (default 16)
-# and CHECK_WORKERS (default 8, each REPL capped at 24 GB) bound GPU and host memory.
+# is round 1's batch and REPAIR_BATCH_SIZE (default 8) the later rounds', whose prompts carry earlier attempts; CHECK_WORKERS (default 8, each REPL capped at 24 GB) bound GPU and host memory.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -69,11 +69,12 @@ for k, start in enumerate(range(0, len(reqs), size)):
 print(n)
 PY
 )
+  batch=${BATCH_SIZE:-16}; [ "$round" -gt 1 ] && batch=${REPAIR_BATCH_SIZE:-8}
   pids=()
   for k in $(seq 0 $((shards - 1))); do
     CUDA_VISIBLE_DEVICES=$k python "$here/generate_transformers.py" --requests "$out/round$round.shard$k.requests.jsonl" \
       --output "$out/round$round.shard$k.generations.jsonl" --config "$out/round$round.shard$k.config.yaml" \
-      --model-key inkling2-mini-low --max-tokens 4096 --batch-size "${BATCH_SIZE:-16}" ${adapter:+--adapter "$adapter"} \
+      --model-key inkling2-mini-low --max-tokens 4096 --batch-size "$batch" ${adapter:+--adapter "$adapter"} \
       > "$out/round$round.shard$k.log" 2>&1 &
     pids+=($!)
   done
