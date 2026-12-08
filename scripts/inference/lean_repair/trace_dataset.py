@@ -1,13 +1,16 @@
 """Build the trace dataset of a Lean proof-repair base-rate run: one Parquet row per attempt with the conversation
 sent, the model's reasoning and answer, the checker's verdict, a later checker's verdict on the same answer and the
-feedback sent, plus a per-item outcome table and the items. It reads a run directory of repair_rounds.py and writes outside the repository.
+feedback sent, plus a per-item outcome table, the items and the answers forced from prefilled reasoning. It reads a
+run directory of repair_rounds.py and writes outside the repository.
 
     python trace_dataset.py --run <run dir> --config base_rate.yaml --runs trace_runs.yaml \
-        --results base_rate_results.yaml --regrade <regrade dir> --out <dir>
+        --results base_rate_results.yaml --diagnostics length_diagnostics_results.yaml --regrade <regrade dir> \
+        --out <dir>
 """
 
 import argparse
 import collections
+import itertools
 import json
 from pathlib import Path
 
@@ -81,6 +84,27 @@ OUTCOME_SCHEMA = pa.schema(
         ("completion_tokens", pa.int64()),
         ("regrade_solved_round", pa.int64()),
     ]
+)
+FORCED_ONLY = {
+    "continuation_id": pa.string(),
+    "continues_run": pa.string(),
+    "reasoning_tokens_kept": pa.int64(),
+    "source_reasoning": pa.string(),
+}
+FORCED_DROPPED = {
+    "adapter",
+    "resent_after_rate_limit",
+    "round",
+    "reasoning",
+    "feedback",
+    "feedback_sent",
+    "regrade_checker",
+    "regrade_strict_pass",
+    "regrade_paper_pass",
+    "regrade_cut_off",
+}
+FORCED_SCHEMA = pa.schema(
+    [*FORCED_ONLY.items(), *((f.name, f.type) for f in ATTEMPT_SCHEMA if f.name not in FORCED_DROPPED)]
 )
 PASS = "pass"
 
@@ -208,6 +232,98 @@ def verify_against_record(key: str, counts: list[int], recorded: list[int]) -> N
         raise ValueError(f"{key}: the rows pass {counts} within each round, the record holds {recorded}")
 
 
+def forced_rows(run: Run, source: Run, config: dict, launch: dict) -> list[dict]:
+    """One row per answer continued from the first tokens of a cut answer's reasoning; raises unless each request
+    repeats its source request and carries that answer's reasoning, less the marker that closed it."""
+    entry = config["models"][launch["entry"]]
+    fixed = {
+        "run": run.directory.name,
+        "continues_run": source.directory.name,
+        "model": entry["model"],
+        "serving": entry["server"],
+        "provider": None,
+        "checker": launch["checker"],
+        "request_options": json.dumps(entry.get("chat_template_args", {}), sort_keys=True),
+        **{k: launch.get(k, config[k]) for k in ("temperature", "top_p", "max_tokens")},
+    }
+    source_requests = {r["id"]: r["messages"] for r in read_jsonl(source.path(1, "requests"))}
+    cut = {i: g for i, (g, _) in source.round_results(1).items() if g["finish_reason"] == "length"}
+    requests = {r["id"]: r for r in read_jsonl(run.path(1, "requests"))}
+    rows = []
+    for continuation_id, (generation, verdict) in run.round_results(1).items():
+        request = requests[continuation_id]
+        item_id, _, kept = continuation_id.partition("@")
+        if request["messages"] != source_requests[item_id] or int(kept) != request["thinking_tokens"]:
+            raise ValueError(f"{continuation_id}: the request differs from its source request or its id")
+        if request["thinking"] != cut[item_id]["reasoning"].removesuffix(launch["closing_marker"]):
+            raise ValueError(f"{continuation_id}: the prefilled reasoning is not the cut answer's")
+        item = run.items[continuation_id]
+        rows.append(
+            {
+                **fixed,
+                "continuation_id": continuation_id,
+                "item_id": item_id,
+                "reasoning_tokens_kept": request["thinking_tokens"],
+                "source_reasoning": request["thinking"],
+                "seed": generation["seed"],
+                **{k: item[k] for k in ("src_hash", "source", "error_type")},
+                "messages": request["messages"],
+                "answer": generation["content"],
+                "finish_reason": generation["finish_reason"],
+                "prompt_tokens": generation["prompt_tokens"],
+                "completion_tokens": generation["completion_tokens"],
+                "outcome": PASS if run.passed(generation, verdict) else failure_type(generation, verdict),
+                "strict_pass": run.passed(generation, verdict),
+                "paper_pass": run.passed(generation, verdict, "paper_pass"),
+                "checked": verdict is not None,
+                "compiles": verdict["compiles"] if verdict else None,
+                "checker_failures": verdict["failures"] if verdict else None,
+                "checker_messages": verdict["messages"] if verdict else None,
+                "axioms": verdict["axioms"] if verdict else None,
+            }
+        )
+    if {r["item_id"] for r in rows} != set(cut):
+        raise ValueError("the continued items are not the source run's cut round-1 answers")
+    return rows
+
+
+def summarize_forced(rows: list[dict]) -> dict:
+    """The counts of the forced answers in the layout of the diagnostics record."""
+    answers: dict[int, dict[str, str]] = collections.defaultdict(dict)
+    for row in rows:
+        answers[row["reasoning_tokens_kept"]][row["item_id"]] = row["answer"]
+    cuts = sorted(answers)
+    return {
+        "by_reasoning_tokens_kept": {
+            kept: {
+                "continuations": len(answers[kept]),
+                "hit_answer_limit": sum(
+                    r["finish_reason"] == "length" for r in rows if r["reasoning_tokens_kept"] == kept
+                ),
+                "strict_pass": sum(r["strict_pass"] for r in rows if r["reasoning_tokens_kept"] == kept),
+            }
+            for kept in cuts
+        },
+        "items_passing_at_any_cut_point": len({r["item_id"] for r in rows if r["strict_pass"]}),
+        "identical_answers": {
+            f"{a}_and_{b}": sum(answers[a][i] == answers[b][i] for i in answers[a])
+            for a, b in itertools.pairwise(cuts)
+        },
+    }
+
+
+def verify_forced_against_record(counts: dict, recorded: dict) -> None:
+    """Raise unless the forced answers' counts equal the diagnostics record's, key for key."""
+    for key, value in counts.items():
+        kept = (
+            {cut: {k: recorded[key][cut][k] for k in by} for cut, by in value.items()}
+            if key == "by_reasoning_tokens_kept"
+            else recorded[key]
+        )
+        if value != kept:
+            raise ValueError(f"forced answers {key}: the rows give {value}, the record holds {kept}")
+
+
 def write_parquet(path: Path, rows: list[dict], schema: pa.Schema | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), path, compression="zstd")
@@ -219,6 +335,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True, help="base_rate.yaml of the run")
     parser.add_argument("--runs", type=Path, required=True, help="trace_runs.yaml naming the run directories")
     parser.add_argument("--results", type=Path, required=True, help="base_rate_results.yaml the rows must reproduce")
+    parser.add_argument("--diagnostics", type=Path, required=True, help="length_diagnostics_results.yaml")
     parser.add_argument("--regrade", type=Path, required=True, help="directory of the later checker's verdicts")
     parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
     args = parser.parse_args()
@@ -256,6 +373,13 @@ def main() -> None:
         stats["strict_passed_within"][key] = passed_within(outcomes)
         stats["regrade_strict_passed_within"][key] = passed_within(outcomes, "regrade_solved_round")
     write_parquet(args.out / "outcomes" / "outcomes.parquet", all_outcomes, OUTCOME_SCHEMA)
+    forced = traced["forced_answers"]
+    forced_answers = forced_rows(Run(args.run / forced["run"]), Run(args.run / forced["continues"]), config, forced)
+    stats["forced_answers"] = summarize_forced(forced_answers)
+    verify_forced_against_record(
+        stats["forced_answers"], yaml.safe_load(args.diagnostics.read_text())[forced["record"]]
+    )
+    write_parquet(args.out / "forced_answers" / "forced_answers.parquet", forced_answers, FORCED_SCHEMA)
     items = read_jsonl(args.run / "items.jsonl")
     write_parquet(args.out / "items" / "items.parquet", items)
     stats["outcome_rows"] = len(all_outcomes)

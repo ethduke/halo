@@ -72,6 +72,16 @@ runs:
     checker: 1b5d3e5d
     strict_passed_within: [75, 99, 110]     # sft_self_r2_results.yaml, untuned_same_path
   inkling2-mini-hf-minimal: {entry: inkling2-mini-hf-minimal, checker: 1b5d3e5d}
+# The answers forced out of the cut round-1 answers of one run: each continued from the first tokens of its own
+# reasoning, closed there, with the answer written next (modal_generate.py's prefilled requests).
+forced_answers:
+  run: inkling2-mini-base-low-forced
+  continues: inkling2-mini-base-low
+  entry: inkling2-mini-low
+  max_tokens: 1000                       # new tokens after the prefilled reasoning
+  checker: 1b5d3e5d
+  closing_marker: "<|end_message|><|message_model|>"   # ends a stored reasoning whose answer had begun
+  record: forced_early_answer            # the entry of length_diagnostics_results.yaml the rows must reproduce
 # The round-0 self-sampling of the base model on training prompts (sampling_traces.py), under one directory: the run
 # directories with the first four answers (k4) and the follow-up requests (fu), and the files that graded them.
 self_sampling:
