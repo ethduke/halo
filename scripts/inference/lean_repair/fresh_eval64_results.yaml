@@ -1,0 +1,14 @@
+# Measured 2026-12-08: eval_command.sh (7b79b52b) on the 64 frozen fresh items, base Inkling-2-Mini and dpo-mixed
+# (checkpoint-75), seeds 1-3, one Hugging Face Jobs H200 each, strict checks on Lean 4.33.1. All six jobs were
+# cancelled together about 1 h 26 min in, during round 3 (the cancel is recorded under the account's own user), so
+# rounds 1-2 are complete and round 3 is not.
+strict_passes:                 # per seed 1 / 2 / 3, of 64
+  base:  {within_1: [24, 28, 30], within_2: [35, 34, 40]}
+  dpo_mixed: {within_1: [26, 23, 21], within_2: [35, 39, 39]}
+pooled_of_192:
+  within_1: {base: 82, dpo_mixed: 70, dpo_mixed_only: 16, base_only: 28, mcnemar_exact_p: 0.096}
+  within_2: {base: 109, dpo_mixed: 113, dpo_mixed_only: 22, base_only: 18, mcnemar_exact_p: 0.636}
+cut_at_4096:                   # per seed, round 1 and round 2
+  base: [[18/64, 12/40], [15/64, 17/36], [17/64, 17/34]]
+  dpo_mixed: [[8/64, 10/38], [8/64, 3/41], [8/64, 7/43]]
+round_3: not run to completion

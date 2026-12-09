@@ -1,0 +1,15 @@
+# Measured 2026-12-08: dpo-mixed (dpo_mixed_short_long.yaml, checkpoint-75) on the 194 base-rate items, 3 rounds, one
+# seed, reasoning_effort low, at most 4,096 new tokens, through generate_transformers.py on Hugging Face Jobs H200s
+# (batch 32 in round 1, 16 in round 2, 8 for the last 48 of round 3 after out-of-memory errors, which shifts those
+# batches' seeds), strict-checked by hf_check.sh at 1b5d3e5d of lean-checker, profile v4.22.0-rc4 (its 59 shared dev
+# verdicts all agree with modal_check.py's). Compared with untuned_same_path of sft_self_r2_results.yaml.
+strict_passes:
+  dpo_mixed: {within_1: 78, within_2: 105, within_3: 118}
+  untuned:   {within_1: 75, within_2: 99, within_3: 110}
+within_3_paired: {both: 98, dpo_mixed_only: 20, untuned_only: 12, mcnemar_exact_p: 0.215}
+cut_at_4096_per_round:
+  dpo_mixed: [24/194, 23/116, 26/89]
+  untuned:   [58/194, 62/119, 64/95]
+round_2_finished_pass_rate: {dpo_mixed: 27/93, untuned: 24/57}
+gsm8k_regression_100: {base: 100, dpo_mixed: 100, anchored_checkpoint_20: 99}   # effort low, 4,096 cap; ceiling
+verdict: ahead_not_significant    # +8 within 3 rounds on one seed; ±12 is the 95% noise of one seed on 194

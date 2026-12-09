@@ -1,0 +1,25 @@
+# Measured 2026-12-08: hf_job.sh with dpo_mixed_anchored.yaml on one Hugging Face Jobs H200 (Halo 1.3.0's hopper image),
+# then checkpoints 20 and 40 answering the first 64 provisional APRIL items once through generate_transformers.py, with
+# the requests and seeds of the untuned and dpo-mixed scores, checked by the strict rule at 1b5d3e5d of lean-checker.
+pairs: {train: 532, eval: 61}     # build_preference_rows.py --eval-share 0.1 on dpo-mixed's inputs (0.0 rebuilds its 593)
+training:
+  steps: 40
+  train_seconds: 3284.7
+  peak_gpu_memory_mib: 141964
+  train_batches: {loss_last: 0.16, grad_norm_after_step_12: [0.11, 0.52], chosen_reward_mean_steps_21_40: -3.4}
+  unanchored_dpo_mixed: {loss_after_step_18: "<1e-6", grad_norm_after_step_18: "<1e-3", chosen_reward_mean_last_30: -9.1}
+held_out_eval:                    # 61 short-vs-long pairs of held-out item groups
+  accuracy: {5: 0.77, 10: 1.0, 20: 1.0, 40: 1.0}
+  margin: {5: 0.6, 10: 7.4, 15: 15.3, 20: 18.8, 30: 18.0, 40: 17.4}
+  chosen_reward: {5: -0.12, 10: -1.5, 20: -3.5, 40: -3.0}
+# Round 1 only, reasoning_effort low, at most 4,096 new tokens.
+gate_64:
+  checkpoint-20: {strict_passes: 32, cut_at_4096: 5, finished_wrong: 27, median_tokens: 1789, never_solved_passed: 4/23}
+  checkpoint-40: {strict_passes: 29, cut_at_4096: 7, finished_wrong: 28, median_tokens: 1850, never_solved_passed: 3/23}
+  same_items:
+    untuned: {strict_passes: 28, cut_at_4096: 17, finished_wrong: 19, median_tokens: 2510}
+    dpo_mixed: {strict_passes: 32, cut_at_4096: 5, finished_wrong: 27, median_tokens: 1446}
+  checkpoint-20_against_dpo_mixed: {both_pass: 26, this_only: 6, dpo_mixed_only: 6}
+  checkpoint-40_against_dpo_mixed: {both_pass: 24, this_only: 5, dpo_mixed_only: 8}
+verdict: tie                      # the anchor keeps the chosen likelihood up but changes no outcome the gate can see
+hf_jobs_seconds: {train: 3296, gate_c20: 2256, gate_c40: 2252}   # about $10.8 at $5 per H200 hour

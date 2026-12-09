@@ -1,0 +1,42 @@
+# DPO from base on correctness pairs: 1,027 of Mini's own strict passes against its finished, Lean-rejected answers to
+# the same prompt, within 4,000 tokens and 1.3x of each other's length (build_preference_rows.py --matched), plus the 269
+# short-vs-long pairs of dpo_mixed_short_long.yaml whose rejected answer failed. An NLL term on the chosen side (`sft`,
+# the RPO anchor) holds its likelihood up, and 58 pairs of held-out item groups are scored every 10 steps. One Hugging
+# Face Jobs H200 through hf_job.sh; the job first saves both files as one train/test dataset under /tmp/pairs-dd.
+script: scripts/training/preference/dpo.py
+overrides:
+  # --- Model (as the one-GPU SFT recipe for Mini) ---
+  model_name_or_path: thinkingmachines/Inkling-2-Mini
+  pad_token: "<|endoftext|>"
+  moe_balancing: none
+  use_peft: true
+  lora_dropout: 0.0
+  lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+  # --- Data ---
+  dataset:
+    - /tmp/pairs-dd
+  reasoning_effort_field: reasoning_effort
+  dataset_num_proc: 8
+  max_length: 7168
+  # --- DPO ---
+  loss_type: [sigmoid, sft]
+  loss_weights: [1.0, 1.0]
+  beta: 0.1
+  learning_rate: 5.0e-05
+  lr_scheduler_type: cosine
+  warmup_steps: 5
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 8
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: true
+  bf16: true
+  num_train_epochs: 1.0
+  logging_steps: 1
+  eval_strategy: steps
+  eval_steps: 10
+  generate_eval_examples: false   # on by default: 50 sampled answers per eval, about 50 minutes each
+  save_strategy: steps
+  save_steps: 25
+  save_only_model: true
