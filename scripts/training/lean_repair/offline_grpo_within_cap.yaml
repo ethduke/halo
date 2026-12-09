@@ -1,0 +1,49 @@
+# Offline GRPO on Mini's own round-0 answers that finished within the eval's 4,096 tokens, rewarded by the strict check
+# alone: build_offline_grpo_rows.py --within-cap-only --length-penalty 0 gives 680 groups (5,645 answers, 2,429 passes),
+# each with a pass and a finished fail, and the passes are the shorter side in 343 of them, so length ranks nothing.
+# Starts from dpo-mixed: the job first merges dpo_mixed_short_long's checkpoint-75 into $MODELS/dpo-mixed-short-long
+# (scripts/after_training/merge_peft_adapters.py), a new LoRA trains on that model, and the KL reference, the model
+# with its adapter off, is dpo-mixed itself. 120 steps of 8 answers is 960 of the 5,645; checkpoints at 60 and 120,
+# each gated on the 64 dev items with generate_transformers.py --model <merged> --adapter <checkpoint>. Seeded. One
+# Brev H200 through brev_job.sh.
+script: scripts/training/grpo/offline.py
+overrides:
+  # --- Model (as the one-GPU SFT recipe for Mini, on the merged dpo-mixed weights) ---
+  model_name_or_path: $MODELS/dpo-mixed-short-long
+  pad_token: "<|endoftext|>"
+  moe_balancing: none
+  use_peft: true
+  lora_dropout: 0.0
+  lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+  # --- Data ---
+  dataset:
+    - $JOB_INPUT/offline_grpo.jsonl
+  reasoning_effort_field: reasoning_effort
+  dataset_num_proc: 8
+  remove_unused_columns: false
+  max_prompt_length: 4096          # every prompt fits (p100 3,852)
+  max_completion_length: 4352      # every answer is at most 4,096 completion tokens; the rest is the turn's markers
+  # --- Offline GRPO ---
+  loss_type: grpo
+  advantage_method: z_norm
+  kl_beta: 0.05
+  use_chunked_grpo_logprobs: true
+  learning_rate: 1.0e-05           # a fifth of the DPO recipes': the start point already writes short answers
+  lr_scheduler_type: constant_with_warmup
+  warmup_steps: 5
+  max_steps: 120
+  seed: 20261210
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 8
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: true
+  bf16: true
+  logging_steps: 1
+  logging_first_step: true
+  eval_strategy: "no"
+  generate_eval_examples: false
+  save_strategy: steps
+  save_steps: 60
+  save_only_model: true
