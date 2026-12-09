@@ -34,18 +34,20 @@ Every proof in the data passes Lean 4.33.1 with Mathlib `0df444a`. The check is 
 | `sft_mixed` | 5,313 | SFT | gold fixes: APRIL 2,294, Left to Solve mutants 2,081, AxiomMath ports 273, real pull requests 80; Inkling-2-Mini 585 |
 | `sft_self_short` | 2,172 | SFT | Inkling-2-Mini, short passing answers (1,682 in one round, 490 in two) |
 | `sft_small_repair` | 826 | SFT | Inkling-2-Small, round-2 repairs of a failed Mini attempt |
-| `dpo_short_long` | 593 | DPO | chosen: a short pass; rejected: an answer longer than 4,096 tokens |
-| `dpo_matched` | 1,026 | DPO | chosen: a pass; rejected: a failure of similar length (at most 1.3×) |
+| `dpo_short_long` | 589 | DPO | chosen: a short pass; rejected: an answer longer than 4,096 tokens |
+| `dpo_matched` | 1,021 | DPO | chosen: a pass; rejected: a failure of similar length (at most 1.3×) |
 
 - SFT rows use chat `messages`. The last assistant turn has `reasoning_content`.
 - DPO rows have `prompt`, `chosen` and `rejected`.
 
-## Fields on every row
+## Fields
+
+Every SFT row has these fields:
 
 - `provenance`: the Lean version, the Mathlib commit, the checker commit, the statement and axiom checks, the source, the licence, the repository and the theorem group.
 - `provenance.credit`: the GitHub accounts that wrote the Left to Solve proof the row uses.
 - `labels`: the source, the error type (`tme`, `thme`, `lme`, `mlme`, `rename`, `rewrite`, `repair`, `port`), the rounds to the fix, the token counts, and the pass rates of Mini and Small on the prompt.
-- `dpo_matched` only: the diff span between `chosen` and `rejected`, the Lean error type of `rejected` (`tactic_failed`, `type_mismatch`, `unknown_identifier`, `unsolved_goals`, `instance_synth`, `simp_no_progress`, `timeout`, `other`), and a tag: `minimal_edit` (4 changed lines or fewer, 523 pairs) or `wholesale` (503 pairs).
+Every DPO row has `source`, `group`, `error_type`, `base_pass_rate` and the token counts of both answers. `dpo_matched` rows also have `labels`: the diff span between `chosen` and `rejected`, the Lean error type of `rejected` (`tactic_failed`, `type_mismatch`, `unknown_identifier`, `unsolved_goals`, `instance_synth`, `simp_no_progress`, `timeout`, `other`), and a tag: `minimal_edit` (4 changed lines or fewer, 520 pairs) or `wholesale` (501 pairs).
 
 ## Held-out data
 
@@ -58,7 +60,7 @@ These items are not in the data:
 
 The split is by theorem group and by repository. No group or repository is in both train and eval.
 
-The SFT configs also drop each row that is too similar to an eval text: the same proof, a statement similarity of 0.9 or more, or a 5-gram containment of 0.8 or more. The DPO configs drop the held-out groups and items. The 5-gram filter has not run on them yet.
+All configs also drop each row that is too similar to an eval text: the same proof, a statement similarity of 0.9 or more, or a 5-gram containment of 0.8 or more. This filter removed 4 pairs from `dpo_short_long` and 5 from `dpo_matched`. `dpo_matched` also drops one pair with the same proof on both sides.
 
 ## Results with Inkling-2-Mini
 
@@ -67,7 +69,7 @@ Strict check on Lean 4.33.1, `fresh_eval64`, 3 seeds (192 attempts):
 | Model | Pass in 1 round | Pass in 2 rounds |
 |---|---|---|
 | Inkling-2-Mini | 82 | 109 |
-| Inkling-2-Mini + DPO on `dpo_short_long` | 70 | 113 |
+| Inkling-2-Mini + DPO on `dpo_short_long`, before the filter (593 pairs) | 70 | 113 |
 
 - The differences are not significant: McNemar p = 0.096 for 1 round and 0.64 for 2 rounds.
 - In round 1, the 4,096-token limit cut 8 of 64 DPO answers in each seed, against 15 to 18 of 64 for Mini.
