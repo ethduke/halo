@@ -1,0 +1,21 @@
+# Measured 2026-12-09: brev_job.sh with offline_grpo_smoke.yaml on Brev's halo-mini-short (one H200, Halo 1.3.0's
+# hopper image). A smoke test only: 15 steps of 8 answers, nothing saved.
+rows: {groups_in: 1031, rows: 794, answers: 8202, rewarded: 2762, dropped_all_tied: 237, dropped_heldout: 0}
+reasoning_in_loss_mask:              # in-image render and tokenize of the first 3 rows, as offline.py and the trainer do
+  completion_tokens: [2717, 736, 1396]
+  reasoning_tokens: [2549, 631, 1075]   # every completion token is in completion_attention_mask
+training:
+  returncode: 0
+  steps_run: 15
+  seconds_per_step: {first: 37.7, steady_6_to_15: 17.5}
+  train_runtime_seconds: 285.6
+  job_seconds: 654.7                 # load, tokenize, train
+  peak_gpu_memory_mib: 79126         # of 143771; nvidia-smi sampled every 5 s
+  loss:      {1: 0.4245, 2: -0.2602, 5: 0.023, 10: -0.8149, 15: 0.1233}
+  grad_norm: {1: 0.0506, 2: 0.0204, 5: 0.0227, 10: 0.0509, 15: 0.0261}
+  kl_mean_negative: {3: 0.00091, 15: 0.00171}
+  positive_logps_mean: {1: -0.312, 15: -0.286}
+full_epoch_estimate:                 # 8,202 answers at 8 per step
+  steps: 1025
+  hours: 5.1                         # 17.5 s/step plus about 6 minutes of load and tokenization
+  usd_at_6.48_per_hour: 33
