@@ -1,0 +1,84 @@
+Lean 4 proof-repair dataset (Lean 4.33.1, Mathlib 0df444a)
+Copyright 2026 ethduke
+
+This dataset is licensed under the Apache License 2.0 (see LICENSE). It contains material
+from the works below. Each work keeps its own licence, as stated.
+
+-----------------------------------------------------------------------------------------
+Left to Solve (lefttosolve2/open-math-agents), Apache License 2.0
+-----------------------------------------------------------------------------------------
+Rows of source "mutant" and "real", and the prompts of model-answered rows built from them,
+come from lefttosolve2/open-math-agents (Apache-2.0). They were changed into broken/fixed
+pairs. Each Lean proof stays credited to the GitHub account named in its header. The
+`provenance.credit` field of each row lists those accounts. Pairs whose broken side was
+never licensed are excluded: these are pull requests opened before 29 November 2026
+08:22 UTC and never merged (71 pairs).
+
+The NOTICE of Left to Solve reads in full:
+
+  Left to Solve (https://lefttosolve.com)
+  Copyright 2026 Guillaume Baud and the Left to Solve contributors.
+
+  Licensing of this repository
+  ----------------------------
+  - Source code of the site, the desk and the tools, and every Lean file in proofs/,
+    reductions/ and statements/: Apache License 2.0 (see LICENSE). Each Lean proof
+    remains credited to the GitHub account named in its header.
+  - Problem texts and metadata in data/ and content/ that are taken from the OEIS,
+    MathOverflow or Mathematics Stack Exchange: Creative Commons Attribution-ShareAlike
+    4.0 International (CC BY-SA 4.0), the licence of those sources. Each problem keeps a
+    link to its source page.
+  - Formal statements imported from google-deepmind/formal-conjectures: Apache License 2.0,
+    Copyright The Formal Conjectures Authors.
+  - Problem descriptions from erdosproblems.com, the Open Problem Garden, arXiv papers and
+    other sources remain the property of their authors; this repository quotes them with a
+    link to the source.
+  - Sponsor names and logos in public/sponsor-logos/ are trademarks of their owners and are
+    not covered by these licences.
+
+  Earlier contributions
+  ---------------------
+  Proofs and other files merged before 29 November 2026 were submitted without an explicit
+  licence line. They are published here under the same terms as above; any author who
+  disagrees can ask for their file to be removed by opening an issue.
+
+This dataset holds only Lean files from proofs/, reductions/ and statements/. It holds no
+problem text from data/ or content/.
+
+-----------------------------------------------------------------------------------------
+APRIL (uw-math-ai/APRIL), Apache License 2.0
+-----------------------------------------------------------------------------------------
+Rows of source "april", and the prompts of model-answered rows built from them, come from
+APRIL. They were checked again on Lean 4.33.1. APRIL's correct proofs come from Herald
+(FrenzyMath/Herald_proofs, Apache-2.0), Lean Workbook (internlm/Lean-Workbook, Apache-2.0)
+and NuminaMath-LEAN (AI-MO/NuminaMath-LEAN; licence not confirmed). DeepSeek-V3-0324 (MIT)
+wrote its line and multi-line mutations. The `provenance.upstream` field of each row names
+its source dataset.
+
+  @article{april2026,
+    title   = {Learning to Repair Lean Proofs from Compiler Feedback},
+    author  = {Wang, Yiran and Chess, Simon and Lee, Daniel and Ge, Siyuan and
+               Mallavarapu, Ajit and Ilin, Vasily},
+    journal = {arXiv preprint arXiv:2602.02990},
+    year    = {2026},
+  }
+
+-----------------------------------------------------------------------------------------
+AxiomMath repositories (github.com/AxiomMath), MIT or Apache License 2.0
+-----------------------------------------------------------------------------------------
+Rows of source "axiommath" port proofs from 29 AxiomMath repositories to Lean 4.33.1. The
+`provenance.licence` and `provenance.repo` fields of each row name its repository and
+licence. The MIT repositories are Copyright (c) 2026 Axiom Math; their licence text is in
+licenses/MIT-AxiomMath.txt.
+
+-----------------------------------------------------------------------------------------
+Model outputs
+-----------------------------------------------------------------------------------------
+Inkling-2-Mini wrote the reasoning and proofs in rows of source "self". Inkling-2-Small
+wrote them in rows of source "teacher" and "small-repair". Both models are by Thinking
+Machines (Apache-2.0) and were used under the Thinking Machines acceptable use policy.
+
+-----------------------------------------------------------------------------------------
+Mathlib (leanprover-community/mathlib4), Apache License 2.0
+-----------------------------------------------------------------------------------------
+The proofs use Mathlib at commit 0df444a.
