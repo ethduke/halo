@@ -1,0 +1,43 @@
+# Offline GRPO smoke test from base on Mini's own round-0 answer groups: build_offline_grpo_rows.py turns the 1,031
+# groups of consolidated-with-hard into 794 rows (8,202 answers) whose rewards do not all tie, 1 less a 0.1 length
+# tie-break for a strict pass within 4,096 tokens and 0 otherwise, outside every held-out group and eval theorem.
+# z_norm keeps the tie-break small (a rank method would give the longest of six passes a negative advantage). LoRA as
+# the DPO recipes, with a KL to the adapter-free base. One Brev H200 through brev_job.sh, 15 steps of 8 answers.
+script: scripts/training/grpo/offline.py
+overrides:
+  # --- Model (as the one-GPU SFT recipe for Mini) ---
+  model_name_or_path: thinkingmachines/Inkling-2-Mini
+  pad_token: "<|endoftext|>"
+  moe_balancing: none
+  use_peft: true
+  lora_dropout: 0.0
+  lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+  # --- Data ---
+  dataset:
+    - $JOB_INPUT/offline_grpo.jsonl
+  reasoning_effort_field: reasoning_effort
+  dataset_num_proc: 8
+  remove_unused_columns: false
+  max_prompt_length: 4096          # every prompt fits (p100 3,852)
+  max_completion_length: 6144      # p90 6,615: longer answers are fails or cut, trained on their opening tokens
+  # --- Offline GRPO ---
+  loss_type: grpo
+  advantage_method: z_norm
+  kl_beta: 0.05
+  use_chunked_grpo_logprobs: true
+  learning_rate: 5.0e-05
+  lr_scheduler_type: cosine
+  warmup_steps: 2
+  max_steps: 15
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 8
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: true
+  bf16: true
+  logging_steps: 1
+  logging_first_step: true
+  eval_strategy: "no"
+  generate_eval_examples: false
+  save_strategy: "no"

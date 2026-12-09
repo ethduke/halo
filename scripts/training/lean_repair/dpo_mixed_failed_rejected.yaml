@@ -1,0 +1,42 @@
+# dpo_mixed_anchored.yaml on only the dpo-mixed pairs whose long rejected answer failed (rejected_passed false), so
+# every pair also ranks a pass over a fail; the 301 pass-vs-pass pairs are dropped. Same held-out item groups as the
+# anchored run: 259 pairs train and 33 are scored every 5 steps. 35 steps is about 1.1 epochs. Seeded. One Brev H200
+# through brev_job.sh; the job first saves both files as one train/test dataset under /tmp/pairs-dd.
+script: scripts/training/preference/dpo.py
+overrides:
+  # --- Model (as the one-GPU SFT recipe for Mini) ---
+  model_name_or_path: thinkingmachines/Inkling-2-Mini
+  pad_token: "<|endoftext|>"
+  moe_balancing: none
+  use_peft: true
+  lora_dropout: 0.0
+  lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+  # --- Data ---
+  dataset:
+    - /tmp/pairs-dd
+  reasoning_effort_field: reasoning_effort
+  dataset_num_proc: 8
+  max_length: 7168
+  # --- DPO ---
+  loss_type: [sigmoid, sft]
+  loss_weights: [1.0, 1.0]
+  beta: 0.1
+  learning_rate: 5.0e-05
+  lr_scheduler_type: cosine
+  warmup_steps: 5
+  max_steps: 35
+  seed: 20261209
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 8
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: true
+  bf16: true
+  logging_steps: 1
+  eval_strategy: steps
+  eval_steps: 5
+  generate_eval_examples: false   # on by default: 50 sampled answers per eval, about 50 minutes each
+  save_strategy: steps
+  save_steps: 5
+  save_only_model: true

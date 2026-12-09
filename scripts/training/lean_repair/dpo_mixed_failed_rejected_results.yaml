@@ -1,0 +1,22 @@
+# Measured 2026-12-09: brev_job.sh with dpo_mixed_failed_rejected.yaml on one Brev H200 (halo-mini-v6), then a round-1
+# gate on the first 64 items of the 194-item eval against the stored untuned and dpo-mixed results. Stopped at step 29
+# of 35: training loss and gradient norm had flattened after step 10.
+pairs:                            # v4-mixed-heldout filtered to rejected_passed false
+  train: 259
+  eval: 33
+training:
+  steps_run: 29                   # first launch OOMed at step 1; relaunched with expandable_segments
+  checkpoints: [checkpoint-5, checkpoint-10, checkpoint-15, checkpoint-20, checkpoint-25]
+held_out_eval:                    # short-pass vs long-fail pairs, so accuracy shows length, not correctness
+  5: {accuracy: 0.97, margin: 0.81}
+  10: {accuracy: 1.0, margin: 7.62}
+  15: {accuracy: 1.0, margin: 14.13}
+  20: {accuracy: 1.0, margin: 16.07}
+  25: {accuracy: 1.0, margin: 16.19}
+gate_round1:                      # 64 items, 4,096-token cap, strict Lean check on v4.22.0-rc4
+  untuned: {passes: 28, cut_off: 17, finished_wrong: 19}
+  dpo_mixed: {passes: 32, cut_off: 5, finished_wrong: 27}
+  failed_rejected_c20: {passes: 27, cut_off: 11, finished_wrong: 26}
+  dpo_mixed_alpha16: {passes: 30, cut_off: 5, finished_wrong: 29}      # dpo-mixed checkpoint-75, lora_alpha 32 -> 16
+  matched_correctness_c50: {passes: 24, cut_off: 18, finished_wrong: 22}
+verdict: dpo_mixed_kept           # no arm beat dpo-mixed's passes, so rounds 2-3 on the 194 items were skipped
