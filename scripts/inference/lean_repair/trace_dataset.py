@@ -109,6 +109,23 @@ FORCED_SCHEMA = pa.schema(
 PASS = "pass"
 
 
+class ResumedRun(Run):
+    """A run whose later rounds were generated and checked by another job, which wrote them to its own directory
+    as `<prefix>.roundN.<name>.jsonl`."""
+
+    def __init__(self, directory: Path, resumed: Path, prefix: str):
+        super().__init__(directory)
+        self.resumed = resumed
+        self.prefix = prefix
+
+    def path(self, round_: int, name: str) -> Path:
+        elsewhere = self.resumed / f"{self.prefix}.round{round_}.{name}.jsonl"
+        return elsewhere if elsewhere.exists() else super().path(round_, name)
+
+    def is_resumed(self, round_: int) -> bool:
+        return self.path(round_, "verdicts").parent == self.resumed
+
+
 def rate_limited_ids(run: Run, round_: int) -> set[str]:
     """Item ids whose first request of the round the hosted API refused, read from the round's first-pass file."""
     path = run.path(round_, "generations.firstpass")
@@ -157,6 +174,11 @@ def attempt_rows(key: str, run: Run, config: dict, launch: dict, regrade: dict, 
             if row["round"] == round_ - 1:
                 row["feedback_sent"] = row["item_id"] in sent_on
         feedback_of = {}
+        checkers = {}
+        if isinstance(run, ResumedRun) and run.is_resumed(round_):
+            checkers = {"checker": launch["resumed"]["checker"]}
+            if regrade_checker == launch.get("checker"):
+                checkers["regrade_checker"] = launch["resumed"]["checker"]
         for item_id, (generation, verdict) in results.items():
             item = run.items[item_id]
             passed = run.passed(generation, verdict)
@@ -169,6 +191,7 @@ def attempt_rows(key: str, run: Run, config: dict, launch: dict, regrade: dict, 
             rows.append(
                 {
                     **fixed,
+                    **checkers,
                     "seed": generation.get("seed"),
                     "resent_after_rate_limit": item_id in resent,
                     "item_id": item_id,
@@ -339,7 +362,12 @@ def write_runs(
     stats: dict = {"attempts": {}, "strict_passed_within": {}, "regrade_strict_passed_within": {}}
     all_outcomes, items = [], {}
     for key, launch in runs.items():
-        run = Run(roots[launch.get("root", "run")] / launch.get("directory", key))
+        directory = roots[launch.get("root", "run")] / launch.get("directory", key)
+        if "resumed" in launch:
+            resumed = launch["resumed"]
+            run = ResumedRun(directory, roots[resumed["root"]] / resumed["directory"], resumed["prefix"])
+        else:
+            run = Run(directory)
         later = regrade_checker or launch["checker"]
         regrade = regrade_verdicts(regrade_root, key, launch) if regrade_checker else {}
         attempts = attempt_rows(key, run, config, launch, regrade, later)
