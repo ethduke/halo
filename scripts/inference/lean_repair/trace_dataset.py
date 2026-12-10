@@ -3,7 +3,7 @@ sent, the model's reasoning and answer, the checker's verdict, a later checker's
 feedback sent, plus a per-item outcome table, the items and the answers forced from prefilled reasoning. It reads a
 run directory of repair_rounds.py and writes outside the repository.
 
-    python trace_dataset.py --run <run dir> --config base_rate.yaml --runs trace_runs.yaml \
+    python trace_dataset.py --run <run dir> --scores <scoring dir> --config base_rate.yaml --runs trace_runs.yaml \
         --results base_rate_results.yaml --diagnostics length_diagnostics_results.yaml --regrade <regrade dir> \
         --out <dir>
 """
@@ -324,31 +324,25 @@ def verify_forced_against_record(counts: dict, recorded: dict) -> None:
             raise ValueError(f"forced answers {key}: the rows give {value}, the record holds {kept}")
 
 
-def write_parquet(path: Path, rows: list[dict], schema: pa.Schema | None = None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), path, compression="zstd")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--run", type=Path, required=True, help="directory holding one run directory per model")
-    parser.add_argument("--config", type=Path, required=True, help="base_rate.yaml of the run")
-    parser.add_argument("--runs", type=Path, required=True, help="trace_runs.yaml naming the run directories")
-    parser.add_argument("--results", type=Path, required=True, help="base_rate_results.yaml the rows must reproduce")
-    parser.add_argument("--diagnostics", type=Path, required=True, help="length_diagnostics_results.yaml")
-    parser.add_argument("--regrade", type=Path, required=True, help="directory of the later checker's verdicts")
-    parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
-    args = parser.parse_args()
-    config = yaml.safe_load(args.config.read_text())
-    results = yaml.safe_load(args.results.read_text())
-    traced = yaml.safe_load(args.runs.read_text())
-    regrade_checker = traced["regrade_checker"]
+def write_runs(
+    runs: dict,
+    roots: dict[str, Path],
+    config: dict,
+    results: dict,
+    regrade_root: Path,
+    regrade_checker: str | None,
+    out: Path,
+) -> tuple[dict, list[dict], dict[str, dict]]:
+    """Write one attempts file per run under `out`, raising unless each run's rows reproduce its recorded pass
+    counts. With no `regrade_checker` a run's own checker fills the regrade columns. Returns the counts written,
+    the runs' outcome rows and each run's items."""
     stats: dict = {"attempts": {}, "strict_passed_within": {}, "regrade_strict_passed_within": {}}
-    all_outcomes = []
-    for key, launch in traced["runs"].items():
-        run = Run(args.run / key)
-        regrade = regrade_verdicts(args.regrade, key, launch)
-        attempts = attempt_rows(key, run, config, launch, regrade, regrade_checker)
+    all_outcomes, items = [], {}
+    for key, launch in runs.items():
+        run = Run(roots[launch.get("root", "run")] / launch.get("directory", key))
+        later = regrade_checker or launch["checker"]
+        regrade = regrade_verdicts(regrade_root, key, launch) if regrade_checker else {}
+        attempts = attempt_rows(key, run, config, launch, regrade, later)
         outcomes = outcome_rows(attempts)
         records = [launch["strict_passed_within"]] if "strict_passed_within" in launch else []
         if (run.directory / "report.json").exists():
@@ -360,19 +354,59 @@ def main() -> None:
             raise ValueError(f"{key}: no report.json, no entry in the results file and no strict_passed_within")
         for recorded in records:
             verify_against_record(key, passed_within(outcomes), recorded)
-        if key in results[f"regrade_{regrade_checker}"]:
+        if key in results.get(f"regrade_{regrade_checker}", {}):
             verify_against_record(
                 f"{key} regraded",
                 passed_within(outcomes, "regrade_solved_round"),
                 results[f"regrade_{regrade_checker}"][key]["strict"],
             )
-        write_parquet(args.out / "attempts" / f"{key}.parquet", attempts, ATTEMPT_SCHEMA)
+        write_parquet(out / f"{key}.parquet", attempts, ATTEMPT_SCHEMA)
         all_outcomes += outcomes
+        items[key] = run.items
         by_round = collections.Counter(a["round"] for a in attempts)
         stats["attempts"][key] = {f"round_{r}": n for r, n in sorted(by_round.items())}
         stats["strict_passed_within"][key] = passed_within(outcomes)
         stats["regrade_strict_passed_within"][key] = passed_within(outcomes, "regrade_solved_round")
-    write_parquet(args.out / "outcomes" / "outcomes.parquet", all_outcomes, OUTCOME_SCHEMA)
+        stats.setdefault("cut_at_token_limit", {})[key] = [
+            sum(a["finish_reason"] == "length" for a in attempts if a["round"] == r) for r in sorted(by_round)
+        ]
+    return stats, all_outcomes, items
+
+
+def write_parquet(path: Path, rows: list[dict], schema: pa.Schema | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), path, compression="zstd")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--run", type=Path, required=True, help="directory holding one run directory per model")
+    parser.add_argument("--scores", type=Path, required=True, help="directory holding the later scoring runs")
+    parser.add_argument("--config", type=Path, required=True, help="base_rate.yaml of the run")
+    parser.add_argument("--runs", type=Path, required=True, help="trace_runs.yaml naming the run directories")
+    parser.add_argument("--results", type=Path, required=True, help="base_rate_results.yaml the rows must reproduce")
+    parser.add_argument("--diagnostics", type=Path, required=True, help="length_diagnostics_results.yaml")
+    parser.add_argument("--regrade", type=Path, required=True, help="directory of the later checker's verdicts")
+    parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
+    args = parser.parse_args()
+    config = yaml.safe_load(args.config.read_text())
+    results = yaml.safe_load(args.results.read_text())
+    traced = yaml.safe_load(args.runs.read_text())
+    roots = {"run": args.run, "scores": args.scores}
+    stats, outcomes, _ = write_runs(
+        traced["runs"], roots, config, results, args.regrade, traced["regrade_checker"], args.out / "attempts"
+    )
+    write_parquet(args.out / "outcomes" / "outcomes.parquet", outcomes, OUTCOME_SCHEMA)
+    stats["outcome_rows"] = len(outcomes)
+    fresh, fresh_outcomes, fresh_items = write_runs(
+        traced["fresh_eval"]["runs"], roots, config, results, args.regrade, None, args.out / "fresh_eval"
+    )
+    write_parquet(args.out / "fresh_eval_outcomes" / "outcomes.parquet", fresh_outcomes, OUTCOME_SCHEMA)
+    if len({json.dumps(i, sort_keys=True) for i in fresh_items.values()}) != 1:
+        raise ValueError("the fresh eval's runs do not share one item file")
+    fresh_item_rows = list(next(iter(fresh_items.values())).values())
+    write_parquet(args.out / "fresh_eval_items" / "items.parquet", fresh_item_rows)
+    stats["fresh_eval"] = {**fresh, "outcome_rows": len(fresh_outcomes), "items": len(fresh_item_rows)}
     forced = traced["forced_answers"]
     forced_answers = forced_rows(Run(args.run / forced["run"]), Run(args.run / forced["continues"]), config, forced)
     stats["forced_answers"] = summarize_forced(forced_answers)
@@ -382,7 +416,6 @@ def main() -> None:
     write_parquet(args.out / "forced_answers" / "forced_answers.parquet", forced_answers, FORCED_SCHEMA)
     items = read_jsonl(args.run / "items.jsonl")
     write_parquet(args.out / "items" / "items.parquet", items)
-    stats["outcome_rows"] = len(all_outcomes)
     stats["items"] = len(items)
     stats["file_bytes"] = {str(p.relative_to(args.out)): p.stat().st_size for p in sorted(args.out.rglob("*.parquet"))}
     (args.out / "stats.json").write_text(json.dumps(stats, indent=1) + "\n")
