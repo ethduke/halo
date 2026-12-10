@@ -19,6 +19,16 @@ configs:
   data_files: data/dpo_short_long.jsonl
 - config_name: dpo_matched
   data_files: data/dpo_matched.jsonl
+- config_name: eval_fresh64
+  data_files: eval/fresh64.jsonl
+- config_name: eval_april194
+  data_files: eval/april194.jsonl
+- config_name: eval_dev64
+  data_files: eval/dev64.jsonl
+- config_name: eval_reservoir
+  data_files: eval/reservoir.jsonl
+- config_name: eval_rename
+  data_files: eval/rename.jsonl
 ---
 
 # Lean 4 proof repair (Lean 4.33.1)
@@ -49,32 +59,37 @@ Every SFT row has these fields:
 - `labels`: the source, the error type (`tme`, `thme`, `lme`, `mlme`, `rename`, `rewrite`, `repair`, `port`), the rounds to the fix, the token counts, and the pass rates of Mini and Small on the prompt.
 Every DPO row has `source`, `group`, `error_type`, `base_pass_rate` and the token counts of both answers. `dpo_matched` rows also have `labels`: the diff span between `chosen` and `rejected`, the Lean error type of `rejected` (`tactic_failed`, `type_mismatch`, `unknown_identifier`, `unsolved_goals`, `instance_synth`, `simp_no_progress`, `timeout`, `other`), and a tag: `minimal_edit` (4 changed lines or fewer, 520 pairs) or `wholesale` (501 pairs).
 
-## Held-out data
+## Held-out splits
 
-These items are not in the data:
+The `eval_*` configs hold the held-out items. Each item has a broken proof, its Lean error and a correct proof. No training row uses these items.
 
-- the 194 APRIL test items and the 64-item dev set;
-- the 64 items of `fresh_eval64`;
-- 1,361 Left to Solve theorem groups, and the 17 repositories and 48 theorems of `reservoir_v0`;
-- the settled conjectures of `ethduke/settled-conjectures`.
+| Config | Items | Lean | Source and selection | Use |
+|---|---|---|---|---|
+| `eval_fresh64` | 64 | 4.33.1 | APRIL items that no training row or sample uses; 16 for each error type (`tme`, `thme`, `lme`, `mlme`) | test |
+| `eval_april194` | 194 | 4.22.0-rc4 | APRIL items, one for each source theorem: 200 sampled with seed 20261202, 194 kept | test |
+| `eval_dev64` | 64 | 4.22.0-rc4 | 64 items of `eval_april194` | dev: we used it to select checkpoints |
+| `eval_reservoir` | 79 | 4.33.1 | 48 theorems from 17 held-out repositories, with synthetic breaks (`tme` 45, `thme` 18, `rename` 16) | test, not scored yet |
+| `eval_rename` | 323 | 4.33.1 | Left to Solve proofs from 192 held-out groups, with one lemma renamed | test, not scored yet |
 
-The split is by theorem group and by repository. No group or repository is in both train and eval.
-
-All configs also drop each row that is too similar to an eval text: the same proof, a statement similarity of 0.9 or more, or a 5-gram containment of 0.8 or more. This filter removed 4 pairs from `dpo_short_long` and 5 from `dpo_matched`. `dpo_matched` also drops one pair with the same proof on both sides.
+- The training split is by theorem group and by repository. 1,361 Left to Solve theorem groups are held out. No group or repository is in both train and eval.
+- The settled conjectures of `ethduke/settled-conjectures` are not in the data.
+- `eval_rename` needs the Left to Solve and formal-conjectures modules to compile.
+- All configs drop each row that is too similar to an eval text: the same proof, a statement similarity of 0.9 or more, or a 5-gram containment of 0.8 or more. This filter removed 4 pairs from `dpo_short_long` and 5 from `dpo_matched`. `dpo_matched` also drops one pair with the same proof on both sides.
 
 ## Results with Inkling-2-Mini
 
-Strict check on Lean 4.33.1, `fresh_eval64`, 3 seeds (192 attempts):
+Strict check, reasoning effort low, at most 4,096 new tokens. Each cell gives the passes within 1 / 2 / 3 rounds.
 
-| Model | Pass in 1 round | Pass in 2 rounds |
+| Model | `eval_fresh64`, 3 seeds (of 192) | `eval_april194`, 1 seed (of 194) |
 |---|---|---|
-| Inkling-2-Mini | 82 | 109 |
-| Inkling-2-Mini + DPO on `dpo_short_long`, before the filter (593 pairs) | 70 | 113 |
+| Inkling-2-Mini | 82 / 109 / 124 | 75 / 99 / 110 |
+| Inkling-2-Mini + DPO on `dpo_short_long`, before the filter (593 pairs) | 70 / 113 / 129 | 78 / 105 / 118 |
 
-- The differences are not significant: McNemar p = 0.096 for 1 round and 0.64 for 2 rounds.
-- In round 1, the 4,096-token limit cut 8 of 64 DPO answers in each seed, against 15 to 18 of 64 for Mini.
-- SFT on Inkling-2-Small rows lowered the dev score to 23 of 64.
+- The differences are not significant: on `eval_fresh64`, McNemar p = 0.096 for 1 round and 0.64 for 2 rounds; on `eval_april194`, p = 0.22 for 3 rounds.
+- In round 1, the 4,096-token limit cut 8 of 64 DPO answers in each seed of `eval_fresh64`, against 15 to 18 of 64 for Mini.
+- SFT on Inkling-2-Small rows lowered the `eval_dev64` score to 23 of 64.
 - DPO on `dpo_matched` stayed at chance on its held-out pairs (accuracy 0.48 to 0.52).
+- Both models pass 100 of 100 GSM8K items, so DPO did not reduce this skill. GSM8K is not part of this dataset.
 
 ## Limits
 
