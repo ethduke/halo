@@ -1,11 +1,12 @@
 """Build the self-sampling configs of the Lean proof-repair trace dataset: one Parquet row per answer to a training
 prompt in the round-0 rejection sampling (the base model's first-round answers, its second-round repairs, the later
-resampling of rarely solved prompts and a larger model's answers to the same prompts, passes and fails), with the
+resampling of rarely solved prompts and a larger model's first answers and repairs, passes and fails), with the
 conversation sent and the checker's verdict, plus the prompts' items. It reads the sampling run directories and
 writes outside the repository.
 
     python sampling_traces.py --sampling <round0 dir> --hard <hard-prompt dir> --teacher <teacher dir> \\
-        --teacher-results small_teacher_pilot_results.yaml --config base_rate.yaml --runs trace_runs.yaml --out <dir>
+        --teacher-results small_teacher_pilot_results.yaml --repair <repair dir> \\
+        --repair-results small_repair_results.yaml --config base_rate.yaml --runs trace_runs.yaml --out <dir>
 """
 
 import argparse
@@ -194,6 +195,65 @@ def teacher_rows(directory: Path, config: dict, launch: dict) -> list[dict]:
     return rows
 
 
+def repair_rows(directory: Path, config: dict, launch: dict) -> list[dict]:
+    """One row per answer of the teacher model to a failed first-round answer and its feedback, as `answer_rows`
+    gives; raises unless each request shows the attempt its item names. The stored ids repeat the teacher's
+    first-round ids, so `answer_id` is the attempt's id with `.s` and the answer's number."""
+    teacher = launch["teacher"]
+    repair = teacher["repair"]
+    fixed = served_by(config, teacher["entry"])
+    ungradable = set(launch["ungradable_checks"])
+    items = {r["id"]: r for r in read_jsonl(directory / "items.jsonl")}
+    requests = {r["id"]: r["messages"] for r in read_jsonl(directory / f"{repair['tag']}.requests.jsonl")}
+    verdicts = {v["id"]: v for v in read_jsonl(directory / f"{repair['tag']}.verdicts.jsonl")}
+    rows = []
+    for generation in read_jsonl(directory / f"{repair['tag']}.generations.jsonl"):
+        answer_id = generation["id"]
+        item = items[answer_id.split("#")[0]]
+        if requests[answer_id][2]["content"] != item["attempt_content"]:
+            raise ValueError(f"{answer_id}: the request does not show the attempt its item names")
+        row = answer_row(generation, requests[answer_id], verdicts.get(answer_id), item, ungradable)
+        rows.append(
+            {
+                **fixed,
+                **row,
+                "answer_id": f"{item['attempt_id']}.s{answer_id.rpartition('#s')[2]}",
+                "round": 2,
+                "answers_to": item["attempt_id"],
+                "sampling_run": "teacher-repair",
+                "stage": "teacher_second",
+                "checker": repair["checker"],
+            }
+        )
+    return rows
+
+
+def summarize_repair(rows: list[dict], directory: Path, token_mark: int) -> dict:
+    """The counts of the teacher's repair rows under the keys of that sampling's results file."""
+    items = read_jsonl(directory / "items.jsonl")
+    unsolved = {i["id"] for i in items if i["item_passes"] == 0}
+    passes = [r for r in rows if r["strict_pass"]]
+    short = [r for r in passes if r["completion_tokens"] <= token_mark]
+    return {
+        "prompts": {
+            "count": len(items),
+            "attempt_kinds": dict(collections.Counter(i["attempt_kind"] for i in items)),
+            "mini_passed_none_of_its_graded_answers": len(unsolved),
+        },
+        "answers": len(rows),
+        "answers_cut_off_at_max_tokens": sum(r["finish_reason"] == "length" for r in rows),
+        "strict_pass": len(passes),
+        "prompts_with_a_pass": len({r["item_id"] for r in passes}),
+        f"strict_pass_within_{token_mark}_tokens": len(short),
+        f"prompts_with_a_pass_within_{token_mark}_tokens": len({r["item_id"] for r in short}),
+        "where_mini_passed_none": {
+            "prompts": len(unsolved),
+            "with_a_pass": len({r["item_id"] for r in passes} & unsolved),
+            f"with_a_pass_within_{token_mark}_tokens": len({r["item_id"] for r in short} & unsolved),
+        },
+    }
+
+
 def summarize_teacher(rows: list[dict]) -> dict:
     """The counts of the teacher rows under the keys of that sampling's results file."""
     pilot = [r for r in rows if r["sampling_run"] == "teacher-pilot"]
@@ -289,6 +349,8 @@ def main() -> None:
     parser.add_argument("--hard", type=Path, required=True, help="directory of the hard-prompt sampling")
     parser.add_argument("--teacher", type=Path, required=True, help="directory of the teacher model's sampling")
     parser.add_argument("--teacher-results", type=Path, required=True, help="results file the teacher rows reproduce")
+    parser.add_argument("--repair", type=Path, required=True, help="directory of the teacher model's repairs")
+    parser.add_argument("--repair-results", type=Path, required=True, help="results file the repair rows reproduce")
     parser.add_argument("--config", type=Path, required=True, help="base_rate.yaml the answers were generated with")
     parser.add_argument("--runs", type=Path, required=True, help="trace_runs.yaml, for its self_sampling section")
     parser.add_argument("--out", type=Path, required=True, help="output directory, outside the repository")
@@ -308,13 +370,27 @@ def main() -> None:
     teacher = teacher_rows(args.teacher, config, launch)
     teacher_counts = summarize_teacher(teacher)
     verify_against_summary(teacher_counts, yaml.safe_load(args.teacher_results.read_text()))
-    stats: dict = {"summary": counts, "hard_summary": hard_counts, "summary_with_hard": both}
+    repairs = repair_rows(args.repair, config, launch)
+    known = {r["answer_id"] for r in rows + hard}
+    if len(known | {r["answer_id"] for r in teacher + repairs}) != len(rows + hard + teacher + repairs):
+        raise ValueError("two answers of the teacher's sampling share an id with each other or with the base model's")
+    if any(r["answers_to"] not in known for r in repairs):
+        raise ValueError("a teacher repair answers an attempt that is not among the sampled answers")
+    repair_counts = summarize_repair(repairs, args.repair, launch["teacher"]["repair"]["token_mark"])
+    verify_against_summary(repair_counts, yaml.safe_load(args.repair_results.read_text()))
+    stats: dict = {
+        "teacher_repair_summary": repair_counts,
+        "summary": counts,
+        "hard_summary": hard_counts,
+        "summary_with_hard": both,
+    }
     stats |= {"teacher_summary": teacher_counts, "rows": {}, "file_bytes": {}}
     splits = {
         "first_round": [r for r in rows if r["round"] == 1],
         "second_round": [r for r in rows if r["round"] == 2],
         "hard_first_round": hard,
         "teacher_first_round": teacher,
+        "teacher_second_round": repairs,
     }
     for split, answers in splits.items():
         write_parquet(args.out / "self_sampling" / f"{split}.parquet", answers, SAMPLING_SCHEMA)

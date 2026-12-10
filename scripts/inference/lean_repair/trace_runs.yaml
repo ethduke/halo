@@ -72,6 +72,72 @@ runs:
     checker: 1b5d3e5d
     strict_passed_within: [75, 99, 110]     # sft_self_r2_results.yaml, untuned_same_path
   inkling2-mini-hf-minimal: {entry: inkling2-mini-hf-minimal, checker: 1b5d3e5d}
+  inkling2-mini-dpo-mixed-low:              # generate_transformers.py on Hugging Face Jobs H200s, not Modal
+    root: scores                            # under --scores, not --run
+    directory: score-dpo-mixed-3r
+    entry: inkling2-mini-low
+    max_tokens: 4096
+    adapter: checkpoint-75 of dpo_mixed_short_long.yaml (LoRA trained with DPO on 593 pairs)
+    checker: 1b5d3e5d
+    strict_passed_within: [78, 105, 118]    # dpo_mixed_3round_results.yaml
+# The 64 frozen fresh APRIL items (eval_command.sh), untuned and with the dpo-mixed adapter, three seeds each, on
+# Hugging Face Jobs H200s and checked on Lean 4.33.1 by the repository's own checker. Rounds 1 and 2 only: the jobs
+# were cancelled in round 3. Each run's passes within 1 and 2 rounds are those of fresh_eval64_results.yaml.
+fresh_eval:
+  runs:
+    # Rounds 1 and 2 ran on Hugging Face Jobs, which were cancelled during round 3. `resumed` names the Brev job of
+    # 2026-12-09 that generated and checked round 3 from the stored requests; its checker commit was not recorded.
+    fresh-base-seed1: &fresh
+      root: scores
+      directory: fresh/base-seed1/run
+      entry: inkling2-mini-low
+      max_tokens: 4096
+      checker: halo-7b79b52b
+      resumed: {root: scores, directory: fresh/round3-brev, prefix: base-seed1, checker: halo}
+      strict_passed_within: [24, 35, 40]
+    fresh-base-seed2:
+      <<: *fresh
+      directory: fresh/base-seed2/run
+      resumed: {root: scores, directory: fresh/round3-brev, prefix: base-seed2, checker: halo}
+      strict_passed_within: [28, 34, 40]
+    fresh-base-seed3:
+      <<: *fresh
+      directory: fresh/base-seed3/run
+      resumed: {root: scores, directory: fresh/round3-brev, prefix: base-seed3, checker: halo}
+      strict_passed_within: [30, 40, 44]
+    fresh-dpo-mixed-seed1: &fresh_tuned
+      <<: *fresh
+      directory: fresh/mixed-seed1/run
+      adapter: checkpoint-75 of dpo_mixed_short_long.yaml (LoRA trained with DPO on 593 pairs)
+      resumed: {root: scores, directory: fresh/round3-brev, prefix: mixed-seed1, checker: halo}
+      strict_passed_within: [26, 35, 40]
+    fresh-dpo-mixed-seed2:
+      <<: *fresh_tuned
+      directory: fresh/mixed-seed2/run
+      resumed: {root: scores, directory: fresh/round3-brev, prefix: mixed-seed2, checker: halo}
+      strict_passed_within: [23, 39, 45]
+    fresh-dpo-mixed-seed3:
+      <<: *fresh_tuned
+      directory: fresh/mixed-seed3/run
+      resumed: {root: scores, directory: fresh/round3-brev, prefix: mixed-seed3, checker: halo}
+      strict_passed_within: [21, 39, 44]
+    # Three-round runs scored on Brev on 2026-12-10 by the same checker script; its commit was not recorded there.
+    # The adapter wrapped each round-1 answer in a second ```lean fence, which the scoring job removed before the
+    # check, so `content` holds the answer as graded.
+    fresh-sft-gold-direct-seed1: &fresh_brev
+      root: scores
+      directory: gold-rescore/gate
+      entry: inkling2-mini-low
+      max_tokens: 4096
+      checker: halo
+      adapter: checkpoint-152 of the gold-direct LoRA (SFT, one epoch on the 14,036 training rows of the gold-direct set)
+      strict_passed_within: [17, 26, 29]
+    fresh-dpo-feedback-seed1: &fresh_feedback
+      <<: *fresh_brev
+      directory: dpo-feedback/gate
+      adapter: checkpoint-60 of the dpo-feedback LoRA (DPO on 473 pairs)
+      strict_passed_within: [23, 35, 46]
+    fresh-dpo-feedback-seed2: {<<: *fresh_feedback, directory: dpo-feedback-seed2/gate, strict_passed_within: [23, 32, 36]}
 # The answers forced out of the cut round-1 answers of one run: each continued from the first tokens of its own
 # reasoning, closed there, with the answer written next (modal_generate.py's prefilled requests).
 forced_answers:
@@ -105,3 +171,7 @@ self_sampling:
     parts: {pilot: items.jsonl, full: full.items.jsonl}   # each tag's requests and generations, and its items file
     verdicts: all.verdicts.jsonl
     checker: 1b5d3e5d
+    repair:                              # two answers of that model to a failed first-round answer and its feedback
+      tag: sr                            # in the repair directory
+      checker: 1b5d3e5d
+      token_mark: 3000                   # the completion length the results file also counts passes under
