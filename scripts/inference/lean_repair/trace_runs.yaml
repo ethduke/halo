@@ -101,6 +101,21 @@ fresh_eval:
       strict_passed_within: [26, 35]
     fresh-dpo-mixed-seed2: {<<: *fresh_tuned, directory: fresh/mixed-seed2/run, strict_passed_within: [23, 39]}
     fresh-dpo-mixed-seed3: {<<: *fresh_tuned, directory: fresh/mixed-seed3/run, strict_passed_within: [21, 39]}
+    # Three-round runs scored on Brev on 2026-12-10 by the same checker script; its commit was not recorded there.
+    # The adapter wrapped each round-1 answer in a second ```lean fence, which the scoring job removed before the
+    # check, so `content` holds the answer as graded.
+    fresh-sft-gold-direct-seed1:
+      <<: *fresh
+      directory: gold-rescore/gate
+      checker: halo
+      adapter: checkpoint-152 of the gold-direct LoRA (SFT, one epoch on the 14,036 training rows of the gold-direct set)
+      strict_passed_within: [17, 26, 29]
+    fresh-dpo-feedback-seed2:
+      <<: *fresh
+      directory: dpo-feedback-seed2/gate
+      checker: halo
+      adapter: checkpoint-60 of the dpo-feedback LoRA (DPO on 473 pairs)
+      strict_passed_within: [23, 32, 36]
 # The answers forced out of the cut round-1 answers of one run: each continued from the first tokens of its own
 # reasoning, closed there, with the answer written next (modal_generate.py's prefilled requests).
 forced_answers:
