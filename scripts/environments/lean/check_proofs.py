@@ -8,6 +8,7 @@ strict rule (``verdicts.py``). Runs on a CPU host with a profile ``setup_toolcha
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import statistics
@@ -19,7 +20,7 @@ from pathlib import Path
 from queue import Empty, Queue
 
 from scripts.environments.lean.memory_guard import MemoryGuard, reject_over_budget, resolve_usable_memory_mb
-from scripts.environments.lean.proof_text import DEFAULT_HEADER, extract_lean_block, parse_source
+from scripts.environments.lean.proof_text import DEFAULT_HEADER, THEOREM_KINDS, extract_lean_block, parse_source
 from scripts.environments.lean.repl_session import ReplSession, lean_environment
 from scripts.environments.lean.toolchains import PROFILES, load_install
 from scripts.environments.lean.verdicts import CheckLimits, ReferenceTypes, check_candidate
@@ -36,15 +37,38 @@ def _reference_text(row: dict, field: str | None) -> str:
     raise ValueError(f"row has none of the reference fields {', '.join(fields)}")
 
 
+def _declaration_text(answer: str, target: str) -> str:
+    """An answer to an in-file declaration without an import header of its own. An answer that repeats the file
+    (it opens with imports) is read from its last theorem or lemma named like ``target`` on."""
+    source = parse_source(answer)
+    if not source.body_line_offset:
+        return answer
+    short = target.rsplit(".", 1)[-1]
+    starts = [
+        c.line for c in source.commands if c.kind in THEOREM_KINDS and (c.name or "").rsplit(".", 1)[-1] == short
+    ]
+    lines = answer.split("\n")
+    return "\n".join(lines[starts[-1] - 1 :] if starts else lines[source.body_line_offset :])
+
+
 def check_row(row: dict, session: ReplSession, args: argparse.Namespace, cache: ReferenceTypes) -> dict:
-    """The verdict on one input row; a row the checker cannot read fails both modes with the reason."""
+    """The verdict on one input row; a row the checker cannot read fails both modes with the reason. A row with a
+    context (``--context_field``) is one declaration: candidate and reference are it appended to the context, and
+    message lines count from the declaration's first line."""
     raw = row.get(args.candidate_field)
     if not isinstance(raw, str):
         return _unchecked(f"no string field {args.candidate_field!r}")
     candidate_text, cut_off = extract_lean_block(raw)
     if candidate_text is None:
         return _unchecked("the response has code fences but no Lean block", check="no_lean_block")
-    reference = parse_source(_reference_text(row, args.reference_field), args.default_header)
+    reference_text = _reference_text(row, args.reference_field)
+    context = row.get(args.context_field) if args.context_field else None
+    if context is not None:
+        if not row.get(args.target_field):
+            return _unchecked(f"a row with a context names its target in {args.target_field!r}")
+        candidate_text = context + _declaration_text(candidate_text, row[args.target_field])
+        reference_text = context + reference_text
+    reference = parse_source(reference_text, args.default_header)
     candidate = parse_source(candidate_text, args.default_header)
     target = row.get(args.target_field) if args.target_field else None
     if not target:
@@ -54,6 +78,11 @@ def check_row(row: dict, session: ReplSession, args: argparse.Namespace, cache: 
         target = names[-1]  # the paper's files end with the theorem; earlier ones are its helper lemmas
     limits = CheckLimits(timeout=args.timeout, probe_timeout=args.probe_timeout)
     verdict = check_candidate(session, candidate, reference, target, limits, cache)
+    if context is not None:
+        shift = context.count("\n")
+        for message in verdict["messages"]:
+            if message["line"] is not None:
+                message["line"] -= shift
     return {"target": target, "cut_off": cut_off, **verdict}
 
 
@@ -139,6 +168,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target_field", default="target", help="field naming the target declaration in full; "
                         "absent or empty, the reference's last theorem or lemma is the target")  # fmt: skip
     parser.add_argument("--id_field", help="field copied into each verdict as `id`")
+    parser.add_argument("--context_field", help="field holding a file's text up to one declaration; a row with it "
+                        "is checked as that declaration appended to it, and must name its target")  # fmt: skip
+    parser.add_argument("--project_dir", type=Path, help="Lake project to check in, built against the profile's "
+                        "Mathlib (default: the profile's own project)")  # fmt: skip
     parser.add_argument(
         "--default_header",
         default=DEFAULT_HEADER,
@@ -168,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     reject_over_budget(workers, args.memory_limit_mb, budget_mb)
 
     install = load_install(args.root.expanduser().resolve(), args.profile)
+    if args.project_dir is not None:
+        install = dataclasses.replace(install, project_dir=str(args.project_dir.expanduser().resolve()))
     env = lean_environment(install)
     rows: Queue[tuple[int, dict]] = Queue()
     with args.input.open(encoding="utf-8") as f:

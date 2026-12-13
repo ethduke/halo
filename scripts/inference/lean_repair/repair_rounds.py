@@ -27,6 +27,14 @@ INSTRUCTION = (
     "Provide the full corrected Lean 4 theorem/proof in a single ```lean``` code block. Keep the imports and the "
     "theorem statement exactly as given, and do not use `sorry` or new axioms."
 )
+# An item with a `context` is one declaration of a repository file (axiom_port_items.py): the answer is that
+# declaration alone, compiled after the file's text above it.
+DECLARATION_INSTRUCTION = (
+    "This declaration of a Lean 4 project stopped compiling when the project moved to Lean 4.33.1 and an older "
+    "Mathlib. Provide the corrected declaration in a single ```lean``` code block: it replaces the broken one at the "
+    "same place in the file, after the file context shown. Keep its name and statement exactly as given, do not "
+    "repeat the file context or its imports, and do not use `sorry` or new axioms."
+)
 LEAN_FENCE = re.compile(r"```(?:lean4?|Lean4?)?[ \t]*\n.*?```", re.DOTALL)
 FEEDBACK_ERRORS = 3
 # The report's failure types, by the checker's `failures[].check` names; the first type that matches wins.
@@ -49,7 +57,20 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
 
 
+def instruction(item: dict) -> str:
+    return DECLARATION_INSTRUCTION if item.get("context") else INSTRUCTION
+
+
 def first_user_message(item: dict) -> str:
+    if item.get("context"):
+        return (
+            f"**Instruction:** {DECLARATION_INSTRUCTION}\n\n**File context** (`{item['file']}` up to the declaration; "
+            f"it compiles):\n```lean\n{item['prompt_context'].rstrip()}\n```\n"
+            f"**Declaration to repair** (line 1 is its first line):\n```lean\n{item['incorrect_proof'].rstrip()}\n```\n"
+            f"Infoview state:\n{item['state_at_error'] or '(none)'}\n"
+            f"Line at error:\n{item['line_at_error'] or '(none)'}\n"
+            f"Lean errors:\n{item['error']}"
+        )
     return (
         f"**Instruction:** {INSTRUCTION}\n\n**Context:**\n```lean\n{item['incorrect_proof'].rstrip()}\n```\n"
         f"Infoview state:\n{item['state_at_error'] or '(none)'}\n"
@@ -74,7 +95,9 @@ def failure_type(generation: dict, verdict: dict | None) -> str:
     return "checker_fault"
 
 
-def feedback_message(generation: dict, verdict: dict | None) -> str:
+def feedback_message(generation: dict, verdict: dict | None, item: dict | None = None) -> str:
+    """The user turn after a rejected reply; ``item`` (default: an APRIL item) picks the instruction and wording."""
+    item = item or {}
     kind = failure_type(generation, verdict)
     if kind == "malformed_output":
         problem = "Your reply held no complete ```lean``` code block, so nothing was compiled."
@@ -83,14 +106,19 @@ def feedback_message(generation: dict, verdict: dict | None) -> str:
         errors = [m for m in verdict["messages"] if m["severity"] == "error"][:FEEDBACK_ERRORS]
         parts += [f"Lean error at line {m['line']}, column {m['column']}:\n{m['data']}" for m in errors]
         for failure in verdict["failures"]:
-            if failure["check"] == "sorry":
+            if failure["check"] == "sorry" and item.get("context"):
+                parts.append(
+                    "The proof uses `sorry`, or a declaration of the project that is itself unproven "
+                    "(`sorry`) in this build, which is not accepted."
+                )
+            elif failure["check"] == "sorry":
                 parts.append("The proof uses `sorry`, which is not accepted.")
             elif failure["check"] == "axioms":
                 parts.append(f"The proof depends on axioms that are not accepted: {failure['detail']}")
             elif failure["check"] not in ("lean_error", "reference_failed"):
                 parts.append(f"The file was rejected ({failure['check']}): {failure['detail'][:1500]}")
         problem = "Your corrected file was checked and is not accepted.\n\n" + "\n\n".join(parts)
-    return f"{problem}\n\n**Instruction:** {INSTRUCTION}"
+    return f"{problem}\n\n**Instruction:** {instruction(item)}"
 
 
 class Run:
@@ -163,7 +191,7 @@ def requests(args: argparse.Namespace) -> None:
                 continue
             histories[item_id] += [
                 {"role": "assistant", "content": generation.get("content") or ""},
-                {"role": "user", "content": feedback_message(generation, verdict)},
+                {"role": "user", "content": feedback_message(generation, verdict, run.items[item_id])},
             ]
         histories = {i: h for i, h in histories.items() if len(h) == 2 * earlier + 2}
     write_jsonl(run.path(args.round, "requests"), [{"id": i, "messages": h} for i, h in histories.items()])

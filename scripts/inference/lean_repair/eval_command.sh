@@ -6,14 +6,17 @@
 # every visible GPU answers a contiguous shard. Prints the score JSON; every file lands in --out.
 #
 #   bash scripts/inference/lean_repair/eval_command.sh --seed 1 [--adapter <dir or Hub id>] [--rounds 1] \
-#       [--items <items.jsonl>] [--out <dir>]
+#       [--items <items.jsonl>] [--out <dir>] [--projects <dir>]
+#
+# --projects is for items made by axiom_port_items.py, each one declaration of a repository file: <dir>/<project> holds
+# that repository's Lake project, built against the profile's Mathlib, and each item is checked inside its own.
 #
 # LEAN_ROOT (default /tmp/lean-repair-eval/lean) is reused when it already holds the install; BATCH_SIZE (default 32)
 # is round 1's batch, halved each later round down to 8, since repair prompts carry earlier attempts; CHECK_WORKERS (default 8, each REPL capped at 24 GB) bound GPU and host memory.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-seed=1 adapter="" rounds=1 items=$repo/competition/lean_repair/fresh_eval64.jsonl out=""
+seed=1 adapter="" rounds=1 items=$repo/competition/lean_repair/fresh_eval64.jsonl out="" projects=""
 while [ $# -gt 0 ]; do
   case $1 in
     --seed) seed=$2; shift 2 ;;
@@ -21,6 +24,7 @@ while [ $# -gt 0 ]; do
     --rounds) rounds=$2; shift 2 ;;
     --items) items=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --projects) projects=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -85,10 +89,25 @@ PY
     lean_pid=""
   fi
   python "$here/repair_rounds.py" check-input --run "$out" --round "$round" >/dev/null
-  (cd "$checker" && PATH=$HOME/.elan/bin:$PATH PYTHONPATH=. python scripts/environments/lean/check_proofs.py \
-    --root "$lean_root" --profile "$profile" --input "$out/round$round.check_input.jsonl" \
-    --output "$out/round$round.verdicts.jsonl" --candidate_field response --id_field id --workers "$workers" \
-    --memory_limit_mb 24000 --memory_budget_mb $((workers * 24000)) --max_commands_per_repl 24) \
-    > "$out/round$round.check.log" 2>&1
+  check() {  # <input> <output> [check_proofs.py arguments]
+    (cd "$checker" && PATH=$HOME/.elan/bin:$PATH PYTHONPATH=. python scripts/environments/lean/check_proofs.py \
+      --root "$lean_root" --profile "$profile" --input "$1" --output "$2" --candidate_field response --id_field id \
+      --workers "$workers" --memory_limit_mb 24000 --memory_budget_mb $((workers * 24000)) \
+      --max_commands_per_repl 24 "${@:3}")
+  }
+  if [ -z "$projects" ]; then
+    check "$out/round$round.check_input.jsonl" "$out/round$round.verdicts.jsonl" > "$out/round$round.check.log" 2>&1
+  else
+    : > "$out/round$round.verdicts.jsonl"
+    for project in $(python -c 'import json, sys; print(*sorted({json.loads(l)["project"] for l in open(sys.argv[1])}))' \
+        "$out/round$round.check_input.jsonl"); do
+      python -c 'import json, sys; sys.stdout.writelines(l for l in open(sys.argv[1]) if json.loads(l)["project"] == sys.argv[2])' \
+        "$out/round$round.check_input.jsonl" "$project" > "$out/round$round.$project.check_input.jsonl"
+      check "$out/round$round.$project.check_input.jsonl" "$out/round$round.$project.verdicts.jsonl" \
+        --project_dir "$projects/$project" --context_field context --timeout 600 \
+        > "$out/round$round.$project.check.log" 2>&1
+      cat "$out/round$round.$project.verdicts.jsonl" >> "$out/round$round.verdicts.jsonl"
+    done
+  fi
 done
 python "$here/repair_rounds.py" score --run "$out" --config "$out/config.yaml"
