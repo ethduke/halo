@@ -1,0 +1,9 @@
+{"items": 64, "seed": 1, "rounds": 3, "max_tokens_per_round": 4096,
+ "base": {"within": [39, 50, 52], "tokens_per_item": 4416, "cut_answers": 30},
+ "dpo_mixed": {"within": [34, 46, 51], "tokens_per_item": 3052, "cut_answers": 5},
+ "paired_within_3": {"both": 46, "only_base": 6, "only_dpo": 5, "mcnemar_exact_p": 1.0},
+ "paired_token_saving_per_item": {"mean": 1364, "ci95_halfwidth": 656},
+ "by_repo_within_3": {"CycleCutoff": [20, 18, 22], "LogNarayana": [13, 14, 18], "RiemannJensen": [9, 9, 14], "PartitionZheng": [10, 10, 10]},
+ "by_repo_note": "[base, dpo-mixed, items]",
+ "jobs": {"brev:axiom-score-c1b": 9995, "brev:axiom-score-c2": 10431},
+ "adapter_sha256": "a94b8c44580b08548883d7dff15a8aff7010ae7b63e3f75c9d239935264ff9a9"}

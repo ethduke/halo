@@ -1,0 +1,117 @@
+{
+ "items": 32,
+ "rounds_scored": 3,
+ "sampling": {
+  "seed": 20361202,
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "max_tokens": 4096
+ },
+ "strict": {
+  "within_1": {
+   "passed": 18,
+   "items": 32,
+   "rate": 0.5625,
+   "wilson95": [
+    0.3933,
+    0.7183
+   ]
+  },
+  "within_2": {
+   "passed": 23,
+   "items": 32,
+   "rate": 0.7188,
+   "wilson95": [
+    0.5463,
+    0.8444
+   ]
+  },
+  "within_3": {
+   "passed": 25,
+   "items": 32,
+   "rate": 0.7812,
+   "wilson95": [
+    0.6125,
+    0.8898
+   ]
+  }
+ },
+ "paper_rule": {
+  "within_1": {
+   "passed": 18,
+   "items": 32,
+   "rate": 0.5625,
+   "wilson95": [
+    0.3933,
+    0.7183
+   ]
+  },
+  "within_2": {
+   "passed": 23,
+   "items": 32,
+   "rate": 0.7188,
+   "wilson95": [
+    0.5463,
+    0.8444
+   ]
+  },
+  "within_3": {
+   "passed": 25,
+   "items": 32,
+   "rate": 0.7812,
+   "wilson95": [
+    0.6125,
+    0.8898
+   ]
+  }
+ },
+ "final_failure_types": {
+  "malformed_output": 3,
+  "does_not_compile": 4
+ },
+ "round1_failure_types": {
+  "does_not_compile": 7,
+  "malformed_output": 7
+ },
+ "strict_within_last_round_by_error_type": {
+  "CycleCutoff": "10/11",
+  "LogNarayana": "6/9",
+  "PartitionZheng": "5/5",
+  "RiemannJensen": "4/7"
+ },
+ "completion_tokens_per_item": {
+  "mean": 4782.5,
+  "median": 2700.5,
+  "max": 12288,
+  "round1_mean": 2479.8
+ },
+ "per_round": [
+  {
+   "round": 1,
+   "requests": 32,
+   "finish_reasons": {
+    "stop": 25,
+    "length": 7
+   },
+   "completion_tokens": 79353
+  },
+  {
+   "round": 2,
+   "requests": 14,
+   "finish_reasons": {
+    "stop": 8,
+    "length": 6
+   },
+   "completion_tokens": 43351
+  },
+  {
+   "round": 3,
+   "requests": 9,
+   "finish_reasons": {
+    "stop": 6,
+    "length": 3
+   },
+   "completion_tokens": 30335
+  }
+ ]
+}

@@ -1,0 +1,115 @@
+{
+ "items": 32,
+ "rounds_scored": 3,
+ "sampling": {
+  "seed": 20361202,
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "max_tokens": 4096
+ },
+ "strict": {
+  "within_1": {
+   "passed": 17,
+   "items": 32,
+   "rate": 0.5312,
+   "wilson95": [
+    0.3645,
+    0.6913
+   ]
+  },
+  "within_2": {
+   "passed": 22,
+   "items": 32,
+   "rate": 0.6875,
+   "wilson95": [
+    0.5143,
+    0.8205
+   ]
+  },
+  "within_3": {
+   "passed": 26,
+   "items": 32,
+   "rate": 0.8125,
+   "wilson95": [
+    0.6469,
+    0.9111
+   ]
+  }
+ },
+ "paper_rule": {
+  "within_1": {
+   "passed": 17,
+   "items": 32,
+   "rate": 0.5312,
+   "wilson95": [
+    0.3645,
+    0.6913
+   ]
+  },
+  "within_2": {
+   "passed": 22,
+   "items": 32,
+   "rate": 0.6875,
+   "wilson95": [
+    0.5143,
+    0.8205
+   ]
+  },
+  "within_3": {
+   "passed": 26,
+   "items": 32,
+   "rate": 0.8125,
+   "wilson95": [
+    0.6469,
+    0.9111
+   ]
+  }
+ },
+ "final_failure_types": {
+  "does_not_compile": 6
+ },
+ "round1_failure_types": {
+  "malformed_output": 2,
+  "does_not_compile": 13
+ },
+ "strict_within_last_round_by_error_type": {
+  "CycleCutoff": "9/11",
+  "LogNarayana": "7/9",
+  "PartitionZheng": "5/5",
+  "RiemannJensen": "5/7"
+ },
+ "completion_tokens_per_item": {
+  "mean": 3074.6,
+  "median": 1790.0,
+  "max": 9489,
+  "round1_mean": 1527.5
+ },
+ "per_round": [
+  {
+   "round": 1,
+   "requests": 32,
+   "finish_reasons": {
+    "stop": 30,
+    "length": 2
+   },
+   "completion_tokens": 48879
+  },
+  {
+   "round": 2,
+   "requests": 15,
+   "finish_reasons": {
+    "stop": 14,
+    "length": 1
+   },
+   "completion_tokens": 32779
+  },
+  {
+   "round": 3,
+   "requests": 10,
+   "finish_reasons": {
+    "stop": 10
+   },
+   "completion_tokens": 16730
+  }
+ ]
+}
