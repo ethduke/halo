@@ -1,0 +1,40 @@
+# Feedback-round short-vs-long DPO from the base model with the NLL anchor of dpo_mixed_anchored.yaml. Data:
+# build_feedback_preference_rows.py, 473 pairs on the eval's second-round prompt (the broken proof, Mini's failed
+# attempt, Lean's feedback): chosen is Inkling-2-Small's strict pass of 3,000 tokens or less, rejected is Mini's own
+# finished answer to the same request, at least 400 tokens longer. 60 steps of 8 is one epoch. Seeded. One Brev H200
+# through brev_job.sh, which sets JOB_INPUT.
+script: scripts/training/preference/dpo.py
+overrides:
+  # --- Model (as the one-GPU SFT recipe for Mini) ---
+  model_name_or_path: thinkingmachines/Inkling-2-Mini
+  pad_token: "<|endoftext|>"
+  moe_balancing: none
+  use_peft: true
+  lora_dropout: 0.0
+  lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+  # --- Data ---
+  dataset:
+    - ${JOB_INPUT}/pairs.jsonl
+  reasoning_effort_field: reasoning_effort
+  dataset_num_proc: 8
+  max_length: 7168
+  # --- DPO ---
+  loss_type: [sigmoid, sft]
+  loss_weights: [1.0, 1.0]
+  beta: 0.1
+  learning_rate: 5.0e-05
+  lr_scheduler_type: cosine
+  warmup_steps: 5
+  max_steps: 60
+  seed: 20261209
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: true
+  bf16: true
+  logging_steps: 1
+  eval_strategy: "no"
+  save_strategy: steps
+  save_steps: 20
+  save_only_model: true

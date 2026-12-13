@@ -1,0 +1,18 @@
+# One pass of Halo's one-GPU LoRA recipe for Inkling-2-Mini over 14,178 known-correct Lean repairs answered with the
+# proof alone at reasoning effort low, the eval's format: 12,275 APRIL pairs kept by the Lean 4.33.1 recheck (at most
+# three per source theorem), 273 AxiomMath ports, 80 real PR repairs, and 1,550 feedback rows where Mini's saved failed
+# attempt and Lean's message precede the known fix (1,244 second-round, 306 third-round). One Brev H200 through
+# brev_job.sh, which sets JOB_INPUT.
+recipe: examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml
+overrides:
+  dataset:
+    - ${JOB_INPUT}/sft_rows.jsonl
+  reasoning_effort_field: reasoning_effort
+  train_on_last_assistant_only: true
+  num_train_epochs: 1.0
+  warmup_steps: 20
+  seed: 20261210
+  logging_steps: 10
+  eval_strategy: "no"
+  save_strategy: epoch
+  save_only_model: true
