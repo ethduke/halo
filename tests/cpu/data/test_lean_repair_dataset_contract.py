@@ -2,12 +2,17 @@
 """The dataset contract removes a training row that restates an eval item (its proof, its target statement with one
 symbol changed, or most of its text) and keeps one that only shares a helper lemma or an OMA `type_of%` target."""
 
+import argparse
+import gzip
+import json
+
 import pytest
 
 from scripts.before_training.lean_repair.dataset_contract import (
     EvalIndex,
     Labeller,
     Upstream,
+    load_eval,
     record_labels,
     row_labels,
     row_texts,
@@ -80,6 +85,35 @@ def test_a_shared_helper_lemma_or_oma_target_alone_is_no_hit():
     )
     assert found["statement"] == [] and found["exact"] == []
     assert found["eval_in_row"][0] < 0.8
+
+
+def test_a_fresh_eval_item_is_an_eval_text_and_a_row_copying_it_is_an_exact_hit(tmp_path):
+    def jsonl(name, rows):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return path
+
+    other = "theorem u (n : ℕ) : n + 0 = n := by simp\n"
+    reservoir = tmp_path / "reservoir.jsonl.gz"
+    with gzip.open(reservoir, "wt") as f:
+        f.write("")
+    args = argparse.Namespace(
+        dev_ids=jsonl("dev.txt", []),
+        april_items=jsonl("april.jsonl", [{"id": "tme-1", "correct_proof": other, "incorrect_proof": other}]),
+        fresh_items=jsonl(
+            "fresh.jsonl", [{"id": "fresh-000", "correct_proof": EVAL_PROOF, "incorrect_proof": HELPER}]
+        ),
+        reservoir=reservoir,
+        oma_eval=[],
+        oma=tmp_path,
+        heldout_ids=jsonl("heldout.jsonl", []),
+        settled_groups=jsonl("settled.txt", []),
+    )
+    texts = load_eval(args)
+    index = EvalIndex(texts, min_shingles=5)
+    hits = index.match(row_texts(_chat(EVAL_PROOF)))["exact"]
+    assert [index.labels[i] for i in hits] == ["fresh64:fresh-000/correct_proof"]
+    assert {s for i in hits for s in index.sets[i]} == {"fresh64"}
 
 
 class _Words:

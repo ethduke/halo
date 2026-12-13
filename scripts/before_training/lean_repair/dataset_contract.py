@@ -2,21 +2,22 @@
 every row, and every row that matches an eval item or carries an unlicensed broken proof removed.
 
 A row is matched against every eval text: the 194 APRIL scoring items (the 64 dev items among them, tagged apart),
-reservoir_v0, the OMA eval slices and every open-math-agents file of the held-out groups (settled conjectures among
-them). It is a hit when its group is held out, when a Lean block's normalised text equals an eval proof, when a
-declared statement (binders and type, name ignored) equals or nearly equals an APRIL or reservoir_v0 target's
-(STATEMENT_SIMILARITY), or when one eval text holds at least `--containment` of the row's 5-gram shingles, or the row
-holds that share of an eval text's (shingles common to more than 5% of eval texts ignored, texts under
-`--min-shingles` skipped). A Left to Solve pair whose broken proof no licence covers (`--pr-licence`) is a `licence`
-hit. Filtered copies, the hits, per-pool labels and a report go to `--out`, with `split_manifest.json`; inputs are
-never written, and a kept row in an eval group or repo raises.
+the 64 fresh APRIL items, reservoir_v0, the OMA eval slices and every open-math-agents file of the held-out groups
+(settled conjectures among them). It is a hit when its group is held out, when a Lean block's normalised text equals
+an eval proof, when a declared statement (binders and type, name ignored) equals or nearly equals an APRIL or
+reservoir_v0 target's (STATEMENT_SIMILARITY), or when one eval text holds at least `--containment` of the row's
+5-gram shingles, or the row holds that share of an eval text's (shingles common to more than 5% of eval texts
+ignored, texts under `--min-shingles` skipped). A Left to Solve pair whose broken proof no licence covers
+(`--pr-licence`) is a `licence` hit. Filtered copies, the hits, per-pool labels and a report go to `--out`, with
+`split_manifest.json`; inputs are never written, and a kept row in an eval group or repo raises.
 
     python scripts/before_training/lean_repair/dataset_contract.py --out <dir> --provenance <provenance.json> \
         --axiom-broken <axiom_port_broken.jsonl> --row-sets <name>=<sft_rows.jsonl>... \
         --pools <name>=<family>:<file.jsonl>... --tokenizer <dir> --round0-items <items.jsonl>... \
         --round0-pass-counts <item_pass_counts.jsonl> --small-verdicts <verdicts.jsonl>... \
         --pr-licence <lts_pr_licence.jsonl> --credits <oma_credits.jsonl> --mutant-records <kept.jsonl> \
-        --april-records <kept.jsonl> --april-items <items.jsonl> --dev-ids <ids.txt> --reservoir <eval.jsonl.gz> \
+        --april-records <kept.jsonl> --april-items <items.jsonl> --dev-ids <ids.txt> \
+        --fresh-items competition/lean_repair/fresh_eval64.jsonl --reservoir <eval.jsonl.gz> \
         --oma-eval <eval.jsonl.gz>... --oma <checkout> --heldout-ids <heldout_ids.jsonl> --settled-groups <file> \
         --heldout-groups <file>... --heldout-repos <file>...
 
@@ -172,11 +173,14 @@ def load_eval(args: argparse.Namespace) -> list[tuple[str, frozenset[str], str, 
     target's statement is the statement file, which the exact and shingle checks already read."""
     texts = []
     dev = {line.strip() for line in args.dev_ids.read_text().splitlines() if line.strip()}
-    for item in map(json.loads, args.april_items.open()):
-        sets = frozenset({"april194", *(("dev64",) if item["id"] in dev else ())})
-        names = [m.group(1).split(".")[-1] for m in DECLARATION.finditer(LEAN_COMMENT.sub(" ", item["correct_proof"]))]
-        for field in ("correct_proof", "incorrect_proof"):
-            texts.append((f"april194:{item['id']}/{field}", sets, item[field], frozenset(names[-1:])))
+    for path, name in ((args.april_items, "april194"), (args.fresh_items, "fresh64")):
+        for item in map(json.loads, path.open()):
+            sets = frozenset({name, *(("dev64",) if name == "april194" and item["id"] in dev else ())})
+            names = [
+                m.group(1).split(".")[-1] for m in DECLARATION.finditer(LEAN_COMMENT.sub(" ", item["correct_proof"]))
+            ]
+            for field in ("correct_proof", "incorrect_proof"):
+                texts.append((f"{name}:{item['id']}/{field}", sets, item[field], frozenset(names[-1:])))
     for path, name in [(args.reservoir, "reservoir_v0"), *((p, f"oma_eval:{p.parent.name}") for p in args.oma_eval)]:
         with gzip.open(path, "rt") as f:
             items = [json.loads(line) for line in f]
@@ -370,7 +374,14 @@ def build_manifest(
     """The split rule, a digest of every eval list it reads, and the check that no kept row's group or repo is eval."""
     held_repos = {repo.lower() for repo in load_group_lists(args.heldout_repos)}
     held_groups = load_group_lists(args.heldout_groups)
-    lists = [*args.heldout_groups, *args.heldout_repos, args.heldout_ids, args.settled_groups, args.april_items]
+    lists = [
+        *args.heldout_groups,
+        *args.heldout_repos,
+        args.heldout_ids,
+        args.settled_groups,
+        args.april_items,
+        args.fresh_items,
+    ]
     return {
         "rule": SPLIT_RULE,
         "eval_lists": {
@@ -416,6 +427,7 @@ def main() -> None:
     parser.add_argument("--april-records", type=Path, required=True, help="the APRIL recheck's kept records")
     parser.add_argument("--april-items", type=Path, required=True)
     parser.add_argument("--dev-ids", type=Path, required=True)
+    parser.add_argument("--fresh-items", type=Path, required=True, help="the fresh APRIL eval items")
     parser.add_argument("--reservoir", type=Path, required=True)
     parser.add_argument("--oma-eval", type=Path, nargs="+", required=True)
     parser.add_argument("--oma", type=Path, required=True)
