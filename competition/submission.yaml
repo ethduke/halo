@@ -31,10 +31,10 @@ track: "ft-inkling"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Short-versus-long DPO keeps Inkling-2-Mini's Lean 4 proof-repair accuracy and cuts its tokens by a quarter"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "A LoRA adapter for thinkingmachines/Inkling-2-Mini trained with Halo's DPO trainer on 593 preference pairs for Lean 4 proof repair: the chosen side is a short answer that passes a strict Lean 4.33.1 check (Mini's own, or Inkling-2-Small's where Mini has none), the rejected side is Mini's own answer that ran past the 4,096-token limit. On 64 fresh items, 3 seeds, up to 3 rounds of compiler feedback, the adapter repairs 129 of 192 against 124 for the untuned model (not significant, McNemar p = 0.51) with 25.6% fewer generated tokens and fewer answers cut at the limit. After one round alone it is behind, 70 against 82. The repository also holds the data builders, a strict Lean checker, the eval command and the recipes and results of the runs that did not help."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,10 +54,10 @@ base_commit: "d19049546d6c36f541cb8237f1a0149d60508dbd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter <finetune.checkpoint>"       # ONE command that reproduces your result
+  config: "scripts/inference/lean_repair/base_rate.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: null     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -68,18 +68,34 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
+  metric: "broken Lean 4 proofs repaired within 3 rounds of compiler feedback, strict check on Lean 4.33.1, summed over 3 seeds of 64 fresh items"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "items of 192"
+  baseline: 124    # headline number WITHOUT your change (base commit, or the base model)
+  value: 129       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
   seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "Eval seeds 1, 2 and 3 of eval_command.sh (sampling seeds 20361202, 20461202, 20561202), --rounds 3; result.seed is empty because the training recipe sets no seed. reasoning_effort low, temperature 0.6, top_p 0.95, at most 4,096 new tokens per answer, batch 32 in round 1 and 16 in rounds 2 and 3 (eval_command.sh uses batch 8 in round 3, so its round-3 samples differ from ours), one H200, competition/lean_repair/fresh_eval64.jsonl, Lean 4.33.1 with Mathlib 0df444a. An item counts when its answer compiles with no sorry, no axiom beyond propext, Classical.choice and Quot.sound, and an unchanged statement. The score needs all 3 rounds: eval_command.sh runs 1 round unless --rounds 3 is given."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "repaired within 1 round, of 192", baseline: 82, value: 70}
+    - {label: "repaired within 2 rounds, of 192", baseline: 109, value: 113}
+    - {label: "repaired within 3 rounds, of 192", baseline: 124, value: 129}
+    - {label: "seed 1, within 3 rounds, of 64", baseline: 40, value: 40}
+    - {label: "seed 2, within 3 rounds, of 64", baseline: 40, value: 45}
+    - {label: "seed 3, within 3 rounds, of 64", baseline: 44, value: 44}
+    - {label: "mean generated tokens per item over all rounds", baseline: 5705.8, value: 4244.7}
+    - {label: "round-1 answers cut at 4,096 tokens, of 192", baseline: 50, value: 24}
+    - {label: "round-2 answers cut at 4,096 tokens, of 110 and 122 asked", baseline: 46, value: 20}
+    - {label: "round-3 answers cut at 4,096 tokens, of 83 and 79 asked", baseline: 41, value: 15}
+    - {label: "held-out AxiomMath port breaks, seed 1: repaired within 1 round, of 64", baseline: 39, value: 34}
+    - {label: "held-out AxiomMath port breaks, seed 1: repaired within 2 rounds, of 64", baseline: 50, value: 46}
+    - {label: "held-out AxiomMath port breaks, seed 1: repaired within 3 rounds, of 64", baseline: 52, value: 51}
+    - {label: "held-out AxiomMath port breaks, seed 1: mean generated tokens per item over all rounds", baseline: 4416.4, value: 3052.3}
+    - {label: "held-out AxiomMath port breaks, seed 1: answers cut at 4,096 tokens, all rounds", baseline: 30, value: 5}
+    - {label: "held-out AxiomMath port breaks, seed 1: generation seconds on one H200, static batches", baseline: 7699.2, value: 7808.5}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -104,13 +120,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "scripts/training/lean_repair/dpo_mixed_short_long.yaml"            # path of the Halo config you trained with
+  command: "JOB_INPUT=<folder holding pairs.jsonl> python scripts/training/lean_repair/run_sft.py --settings scripts/training/lean_repair/dpo_mixed_short_long.yaml --output <run directory>"           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  dataset_code: "scripts/before_training/lean_repair/build_preference_rows.py"      # path of the code that generated it
+  generated_with: ["Hugging Face Inference Providers (DeepInfra): thinkingmachines/Inkling-2-Mini", "Hugging Face Inference Providers (Prime Intellect): thinkingmachines/Inkling-2-Small"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 [--adapter <finetune.checkpoint>]"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "competition/lean_repair/fresh_eval64.jsonl"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -155,10 +171,10 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["scripts/inference/lean_repair/results/fresh_eval64_3round", "scripts/inference/lean_repair/results/axiom64_3round", "scripts/inference/lean_repair/fresh_eval64_results.yaml", "scripts/training/lean_repair/dpo_mixed_short_long_results.yaml", "scripts/inference/lean_repair/dpo_mixed_3round_results.yaml"]       # paths with logs, traces or profiles
+agents: [{name: "Claude Code", model: "claude-fable-5-2"}, {name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "The eval is three rounds: pass --rounds 3 to eval_command.sh, which defaults to 1. After one round the adapter is behind the untuned model (70 against 82 of 192, McNemar p = 0.096); it draws level in the feedback rounds. eval_command.sh installs Lean 4.33.1, Mathlib's cache and the Lean REPL from public sources on its first run, needs no token, and takes about two hours per seed for three rounds on one H200, so run.minutes is left empty: no single clean run was timed. The AxiomMath held-out eval runs the same script with --items (the dataset's eval_axiom64 file, built with scripts/inference/lean_repair/axiom_port_items.py) and --projects (the 4 repositories' Lake projects built on Lean 4.33.1). Twenty training runs were scored; their recipes and results files are under scripts/training/lean_repair and scripts/inference/lean_repair."           # free form: anything else the judges should know
+limitations: "No accuracy gain: 129 against 124 of 192 is inside the noise, and one round alone is worse. The gain is in tokens and cut-offs only. Measured on one 64-item set of APRIL-style single-error breaks on Lean 4.33.1, and on 64 held-out real breaks from a port of 4 AxiomMath repositories from Lean 4.36.0 to 4.33.1 with one seed: 51 against 52 within 3 rounds (McNemar p = 1.0), 34 against 39 within 1 round, fewer tokens (3,052 against 4,416 per item) but no lower GPU time on static batches (7,809 s against 7,699 s). Other Lean versions and multi-file repairs are untested. Supervised training on 14,178 known-correct repairs, and preference training on feedback-round pairs, both scored below or level with the untuned model and are not part of the adapter. A GSM8K check of 100 items found no regression (100 against 100)."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
