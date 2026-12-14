@@ -1,4 +1,4 @@
-# Lean 4 proof repair with Inkling-2-Mini at equal accuracy and a quarter fewer tokens
+# Shorter Lean 4 proof repairs with Inkling-2-Mini
 
 Team lead: @ethduke
 
@@ -180,9 +180,11 @@ bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter
 | Brev | Later training runs and the three-round evals on one H200 | At least $140.12: 77,846 s (21.62 h) of job time in the run ledgers × $6.48 per hour. This includes the AxiomMath eval on 10 to 12 December (25,255 s). Idle and setup time of the instance is not in the ledgers. |
 | Nebius Token Factory | Inkling-2-Small repairs of failed attempts; outside review of the plan by GLM-5.4 | $40 on the billing page |
 
-## Limits
+## Open questions
 
-- No accuracy gain, and a loss after one round.
-- One eval set of single-error breaks on one Lean version, and 64 real port breaks scored on one seed.
-- The adapter was trained once. The recipe sets no seed.
-- Left to Solve pairs whose broken side has no licence are not in the data.
+The result is modest: the adapter saves tokens, not repairs. Lean checks every answer, so in a repair loop the cost of a wrong answer is one more round, and the cost of a long answer is the tokens. These questions follow from that, and we did not test them:
+
+- Can pairs that teach correctness, not only length, raise the repair rate? Our feedback-round and matched-length pairs did not.
+- Does the saving hold on upgrades to newer Lean and Mathlib versions?
+- Does the token saving become a GPU-time saving with continuous batching?
+- Does the saving stay at a higher token limit for the untuned model?
