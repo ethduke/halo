@@ -75,7 +75,7 @@ The numbers support a token saving at equal three-round accuracy. For a single r
 
 ### Held-out eval on real version breaks
 
-On real breaks from a Lean version port, in 4 repositories the adapter never saw, the adapter repairs as many proofs as untuned Mini with 31% fewer tokens. Its answers seldom reach the length limit: 5 cut answers against 30.
+On real breaks from a Lean version port, in 4 repositories the adapter never saw, the adapter repairs as many proofs as untuned Mini with 31% fewer tokens. Its answers seldom reach the length limit: 5 cut answers against 30. A cut answer uses the full 4,096 tokens and repairs nothing, so the adapter spends far fewer tokens on answers that give no result. It still repairs as many proofs, which suggests that most of the untuned model's extra length was not needed for the repair. We did not measure which parts of the reasoning are needed.
 
 The items are proofs from 4 AxiomMath repositories (CycleCutoff, LogNarayana, PartitionZheng, RiemannJensen) that fail after a port from Lean 4.36 to 4.33.1. We wrote the sample rule before any result: 64 of the 80 items that pass every check, 22, 18, 14 and 10 per repository. We scored all 64 in two halves fixed in advance. Seed 1, three rounds, the same settings as above.
 

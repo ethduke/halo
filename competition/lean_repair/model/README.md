@@ -27,7 +27,7 @@ The task is Lean 4 proof repair. The model gets a broken proof and Lean's error 
 - It makes Mini's answers shorter. Over three rounds, Mini generates 25.6% fewer tokens with the adapter.
 - It does not make Mini more accurate. Within three rounds, the adapter repairs 129 of 192 item-runs and the untuned model repairs 124. This difference is not significant.
 - With one round only, the adapter is worse: 70 against 82 of 192.
-- On 64 real breaks from a Lean version port, in 4 repositories it never saw, it repairs 51 against 52 within three rounds with 31% fewer tokens. 5 of its answers reach the 4,096-token limit, against 30.
+- On 64 real breaks from a Lean version port, in 4 repositories it never saw, it repairs 51 against 52 within three rounds with 31% fewer tokens. 5 of its answers reach the 4,096-token limit, against 30. A cut answer uses the full 4,096 tokens and repairs nothing, so the adapter spends far fewer tokens on answers that give no result. It still repairs as many proofs, which suggests that most of the untuned model's extra length was not needed for the repair. We did not measure which parts of the reasoning are needed.
 
 ## Intended use
 
