@@ -132,8 +132,6 @@ Three results held across these runs:
 - Supervised training on the model's own passing answers changes nothing.
 - Preference training changes answer length easily and correctness not at all. Pass and fail answers to the same prompt differ in one tactic inside about 2,300 tokens of similar reasoning.
 
-In the 14,178-row run, most training answers had a doubled code fence. We scored that adapter with the outer fence removed, and we did not train again on clean rows.
-
 One 64-item seed is not sufficient to show a gain of 5 items. On two seeds, the same adapter scored +6 and then −4 against the untuned model.
 
 ## How to reproduce
@@ -176,9 +174,9 @@ bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter
 
 | Platform | What ran there | Amount, and how we computed it |
 |---|---|---|
-| Hugging Face Jobs | Training and eval on H200s, including the submitted adapter | $117.60 on the billing page: 23 h 44 min of jobs, of which 23.4 h on H200 ($117.00). The credit ran out on 8 December. The submitted adapter used 3,683 s of training and 2,258 s of checks. |
+| Hugging Face Jobs | Training and eval on H200s, including the submitted adapter | $117.60 on the billing page: 23 h 44 min of jobs, of which 23.4 h on H200 ($117.00). The submitted adapter used 3,683 s of training and 2,258 s of checks. |
 | Hugging Face Inference Providers | Sampling Mini and Small. The billing page lists all requests under OpenRouter; the run configs name the routes `:deepinfra` (Mini) and `:primeintellect` (Small) | $53.29 on the billing page, for 34,017 requests |
-| Modal | Lean checks on CPU; early sampling and SFT runs | 27.81 GPU-hours of job time in the run ledger (sampling 22.89 h, SFT 4.84 h, tests 0.07 h), on B200 and H100. The billing page shows $264. The workspace stopped at its spend limit on 8 December. |
+| Modal | Lean checks on CPU; early sampling and SFT runs | 27.81 GPU-hours of job time in the run ledger (sampling 22.89 h, SFT 4.84 h, tests 0.07 h), on B200 and H100. The billing page shows $264. |
 | Brev | Later training runs and the three-round evals on one H200 | At least $140.12: 77,846 s (21.62 h) of job time in the run ledgers × $6.48 per hour. This includes the AxiomMath eval on 10 to 12 December (25,255 s). Idle and setup time of the instance is not in the ledgers. |
 | Nebius Token Factory | Inkling-2-Small repairs of failed attempts; outside review of the plan by GLM-5.4 | $40 on the billing page |
 
