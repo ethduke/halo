@@ -1,8 +1,6 @@
 # Lean 4 proof repair with Inkling-2-Mini at equal accuracy and a quarter fewer tokens
 
-<!-- DRAFT for the participant to edit. It is not published anywhere. Lines marked TO FILL need a fact only the participant has. -->
-
-Team lead: <!-- TO FILL: @github-handle -->
+Team lead: @ethduke
 
 White Circle Halo Competition, track `ft-inkling`, model `thinkingmachines/Inkling-2-Mini`.
 
@@ -21,6 +19,16 @@ Use the adapter as a cheaper first pass inside a loop that checks each answer wi
 ## Why this task
 
 Mini reasons before it answers. At `reasoning_effort` low and a limit of 4,096 new tokens, the limit cuts 50 of its 192 first answers before any proof appears. A cut answer costs the full limit and repairs nothing. The feedback rounds are worse: the limit cuts 46 of 110 second answers and 41 of 83 third answers.
+
+### Why 4,096 tokens
+
+We keep the limit at 4,096 new tokens because of cost, training memory and use:
+
+- **Cost.** Generation time sets the price of a repair, and a cut answer costs the full limit. At 4,096, one seed of three rounds takes about two hours on one H200.
+- **Training memory.** On one H200, DPO training fits a prompt and an answer of 7,168 tokens together, with a peak of 141.9 of 143.8 GiB. Halo does not split Inkling-2-Mini across GPUs for a longer context. Thus we could not train on answers near 16,000 tokens.
+- **Use.** A repair step in CI has a fixed token budget for each attempt. The eval asks how many proofs the model repairs inside that budget.
+
+The limit is not a ceiling on the model. For the training data, we sampled Mini at a limit of 16,384 tokens, and its answers longer than 4,096 tokens became the rejected side of the pairs. We did not score either model at a higher limit.
 
 ## Method
 
@@ -124,14 +132,14 @@ Three results held across these runs:
 - Supervised training on the model's own passing answers changes nothing.
 - Preference training changes answer length easily and correctness not at all. Pass and fail answers to the same prompt differ in one tactic inside about 2,300 tokens of similar reasoning.
 
-A note on the 14,178-row run: a bug in our row builder put most training answers in a doubled code fence. We scored the adapter again with the outer fence removed. We rebuilt the clean rows but did not train again, because the gap to the untuned model (11 of 64) was much larger than the format could explain.
+In the 14,178-row run, most training answers had a doubled code fence. We scored that adapter with the outer fence removed, and we did not train again on clean rows.
 
-One 64-item seed cannot detect a gain of 5 items: the same adapter scored +6 and then −4 against the untuned model on two seeds.
+One 64-item seed is not sufficient to show a gain of 5 items. On two seeds, the same adapter scored +6 and then −4 against the untuned model.
 
 ## How to reproduce
 
 ```bash
-bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter <finetune.checkpoint>
+bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter ethduke/inkling-2-mini-lean-proof-repair
 ```
 
 - Leave out `--adapter` to score the untuned model. Seeds 1, 2 and 3 give the table.
@@ -166,16 +174,13 @@ bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter
 
 ## Platforms used
 
-<!-- TO FILL: the amounts the logs do not hold (marked "not recorded"); take them from each platform's billing page. -->
-
 | Platform | What ran there | Amount, and how we computed it |
 |---|---|---|
-| Hugging Face Jobs | Training and eval on H200s, including the submitted adapter | Not recorded in total. The credit ran out on 8 December. The submitted adapter used 3,683 s of training and 2,258 s of checks. |
-| Hugging Face Inference Providers | Sampling Mini (DeepInfra) and Small (Prime Intellect) | Not recorded |
-| Modal | Lean checks on CPU; early sampling and SFT runs | 27.81 GPU-hours of job time in the run ledger (sampling 22.89 h, SFT 4.84 h, tests 0.07 h), on B200 and H100. The price is not in the ledger. The workspace stopped at its spend limit on 8 December. |
-| Brev | Later training runs and the three-round evals on one H200 | At least $140.12: 77,846 s (21.62 h) of job time in the run ledgers × $6.48 per hour. This includes the AxiomMath eval on 10 to 12 December (25,255 s). Idle and setup time of the instance is not in the ledgers. The credit ran out on 9 December. |
-| Nebius Token Factory | Inkling-2-Small repairs of failed attempts; outside review of the plan by GLM-5.4 | Not recorded |
-| OpenRouter | Outside review of the plan by a second model | Not recorded |
+| Hugging Face Jobs | Training and eval on H200s, including the submitted adapter | $117.60 on the billing page: 23 h 44 min of jobs, of which 23.4 h on H200 ($117.00). The credit ran out on 8 December. The submitted adapter used 3,683 s of training and 2,258 s of checks. |
+| Hugging Face Inference Providers | Sampling Mini and Small. The billing page lists all requests under OpenRouter; the run configs name the routes `:deepinfra` (Mini) and `:primeintellect` (Small) | $53.29 on the billing page, for 34,017 requests |
+| Modal | Lean checks on CPU; early sampling and SFT runs | 27.81 GPU-hours of job time in the run ledger (sampling 22.89 h, SFT 4.84 h, tests 0.07 h), on B200 and H100. The billing page shows $264. The workspace stopped at its spend limit on 8 December. |
+| Brev | Later training runs and the three-round evals on one H200 | At least $140.12: 77,846 s (21.62 h) of job time in the run ledgers × $6.48 per hour. This includes the AxiomMath eval on 10 to 12 December (25,255 s). Idle and setup time of the instance is not in the ledgers. |
+| Nebius Token Factory | Inkling-2-Small repairs of failed attempts; outside review of the plan by GLM-5.4 | $40 on the billing page |
 
 ## Limits
 

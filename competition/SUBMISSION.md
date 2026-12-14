@@ -8,8 +8,8 @@ update this file in the same commit as the manifest, and state no number here th
 - Track: ft-inkling
 - Model: thinkingmachines/Inkling-2-Mini
 - Best-use tracks: none
-- Team lead: <!-- @github-handle, to be confirmed by the participant -->
-- Branch of the public fork that holds the final code: <!-- to be named at the final push -->
+- Team lead: @ethduke
+- Branch of the public fork that holds the final code: `lean4-proof-repair-lora`
 
 ## What changed and why
 
@@ -44,7 +44,7 @@ Held out: on 64 real breaks from a port of 4 AxiomMath repositories from Lean 4.
 ## How to reproduce
 
 ```bash
-bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter <finetune.checkpoint>
+bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter ethduke/inkling-2-mini-lean-proof-repair
 ```
 
 - Leave out `--adapter` to score the untuned model. Seeds 1, 2 and 3 give the table.
@@ -55,7 +55,10 @@ bash scripts/inference/lean_repair/eval_command.sh --seed 1 --rounds 3 --adapter
 
 ## What it builds on
 
-<!-- To be confirmed by the participant; the same entries as builds_on in submission.yaml. -->
+- APRIL (`uw-math-ai/APRIL`, arXiv 2602.02990): broken and fixed Lean proofs, and eval items.
+- Left to Solve (`lefttosolve2/open-math-agents`): proofs for synthetic breaks and real pull-request repairs.
+- 29 AxiomMath repositories (MIT or Apache-2.0): proofs ported to Lean 4.33.1, and the held-out port breaks.
+- Lean REPL (`leanprover-community/repl`) and Mathlib (`leanprover-community/mathlib4`): the proof checker and its library.
 
 ## Limits
 
